@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Game Hub">
+  <meta name="theme-color" content="#0d1117">
+  <title>Game Hub</title>
+  <link rel="manifest" href="manifest.json">
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="icon-180.png">
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+  <main id="menu">
+    <header class="menu-head">
+      <h1 class="logo"><span>◆</span> GAME HUB <span>◆</span></h1>
+      <button id="menu-mute" class="icon-btn" aria-label="Sound">🔊</button>
+    </header>
+    <div id="grid"></div>
+    <p class="hint">Tip: in Safari tap Share → <b>Add to Home Screen</b> to play full-screen.</p>
+  </main>
+
+  <section id="game" hidden>
+    <div id="topbar">
+      <button id="back" class="icon-btn" aria-label="Back to menu">‹ Menu</button>
+      <div id="title"></div>
+      <button id="mute" class="icon-btn" aria-label="Sound">🔊</button>
+      <button id="pause" class="icon-btn" aria-label="Pause">❚❚</button>
+    </div>
+    <div id="canvas-wrap">
+      <canvas id="cv"></canvas>
+      <div id="overlay"></div>
+    </div>
+    <div id="controls"></div>
+  </section>
+
+  <div id="modal-root"></div>
+  <script type="module" src="js/main.js"></script>
+</body>
+</html>
