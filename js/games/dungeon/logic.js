@@ -2343,6 +2343,8 @@ export class Dungeon {
     const tr = this.trapAt(x, y);
     if (tr && tr.known && !risky) return false;
     if (this.stairs && x === this.stairs.x && y === this.stairs.y) return false;
+    // stepping on a waystone asks to go home: only walk there on purpose
+    if (t === T.WAYSTONE) return false;
     const m = this.monsterAt(x, y);
     if (m && this.isVisible(x, y)) return false;
     return true;
