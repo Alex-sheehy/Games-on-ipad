@@ -327,3 +327,31 @@ button {
 
 @keyframes fade { from { opacity: 0; } }
 @keyframes pop { from { transform: scale(0.92); opacity: 0; } }
+
+/* ---------------------------------------------------------------- Ember Rift */
+.rift-btns {
+  position: absolute;
+  right: calc(14px + var(--safe-r));
+  bottom: calc(14px + var(--safe-b));
+  display: flex;
+  gap: 12px;
+  align-items: flex-end;
+}
+
+.rift-btn {
+  width: 92px;
+  height: 92px;
+  border-radius: 50%;
+  border: 2px solid rgba(255, 255, 255, 0.35);
+  background: rgba(30, 40, 55, 0.55);
+  color: #fff;
+  font-weight: 900;
+  font-size: 14px;
+  touch-action: none;
+  -webkit-backdrop-filter: blur(2px);
+  backdrop-filter: blur(2px);
+}
+
+.rift-btn:active { transform: scale(0.94); }
+.rift-btn.dash { width: 112px; height: 112px; background: rgba(77, 208, 225, 0.32); }
+.rift-btn.nova.ready { background: rgba(255, 213, 79, 0.45); border-color: #ffd54f; }
