@@ -362,3 +362,7 @@ button {
 .kb-key { min-width: 0; flex: 0 1 60px; min-height: 50px; padding: 0; font-size: 20px; }
 .kb-key.good:disabled { opacity: 0.9; }
 .kb-key.bad:disabled { opacity: 0.55; }
+
+/* offline status under the menu */
+.hint.offline { margin-top: 4px; }
+.hint.offline.ok { color: #81c784; }

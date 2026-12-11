@@ -307,3 +307,33 @@ $('#mute').textContent = audio.muted ? '🔇' : '🔊';
 
 window.addEventListener('hashchange', route);
 route();
+
+// ------------------------------------------------------------------ offline
+// The service worker keeps every file on the device. Its install only finishes
+// once all files are cached, so an active worker means the hub works offline.
+function setupOffline() {
+  const status = $('#offline');
+  if (!('serviceWorker' in navigator)) return;
+  const show = (msg, ok) => {
+    status.hidden = false;
+    status.textContent = msg;
+    status.classList.toggle('ok', ok);
+  };
+  if (!navigator.serviceWorker.controller) show('Saving games for offline play…', false);
+  navigator.serviceWorker.register('./sw.js').catch((err) => {
+    console.warn('Offline mode unavailable:', err);
+    status.hidden = true;
+  });
+  navigator.serviceWorker.ready.then(() => show('✓ Ready to play offline', true));
+  let hadController = !!navigator.serviceWorker.controller;
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    // first install: nothing to swap, the page already runs these files
+    if (!hadController) {
+      hadController = true;
+      return;
+    }
+    if (!session) window.location.reload();
+    else toast(overlay, 'Update downloaded: it loads next time you open the hub.', 3500);
+  });
+}
+setupOffline();
