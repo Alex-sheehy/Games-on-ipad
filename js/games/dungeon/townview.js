@@ -400,6 +400,9 @@ export function installTownPanels(View, { spriteIcon, itemIcon }) {
       }
       const done = Object.keys(g.quests).filter((id) => g.quests[id].state === 'done');
       if (done.length) rows.push(el('div', { class: 'sub', style: { textAlign: 'center' } }, `Completed: ${done.map((id) => QUESTS[id].title).join(', ')}`));
+      const d = g.diff();
+      rows.push(el('button', { class: 'choice row', onclick: () => later(() => this.showDifficulty(() => this.showJournal())) },
+        el('div', {}, el('b', {}, 'Difficulty: ', el('span', { style: { color: d.color } }, d.name)), el('div', { class: 'sub' }, 'Tap to change'))));
       rows.push(el('div', { class: 'sub', style: { textAlign: 'center' } }, `Deepest floor ${g.deepest} · waystones ${g.waystones.length ? g.waystones.sort((a, c) => a - c).join(', ') : 'none'} · bounties ${g.bountiesDone || 0}`));
       this.openPanel({ title: 'Quest journal', body: el('div', { class: 'choices' }, ...rows) });
     },

@@ -186,7 +186,7 @@ export function hurtPet(g, m, mult = 1) {
     g.emit({ t: 'petmiss', x: pet.x, y: pet.y });
     return;
   }
-  const dmg = Math.max(1, Math.round(g.rng.int(m.lo, m.hi) * mult) - st.def);
+  const dmg = Math.max(1, g.monsterRoll(m, mult) - st.def);
   pet.hp -= dmg;
   g.emit({ t: 'pethurt', x: pet.x, y: pet.y, dmg });
   if (pet.hp <= 0) {

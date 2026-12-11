@@ -438,3 +438,11 @@ button {
 .lore-page { background: #e8d9b0; color: #3b2f22; border-radius: 6px; padding: 16px 18px; box-shadow: inset 0 0 30px rgba(94, 59, 31, 0.35); }
 .lore-page p { margin: 0 0 12px; line-height: 1.6; font-family: Georgia, 'Times New Roman', serif; font-size: 16px; }
 .lore-from { text-align: right; font-size: 13px; font-style: italic; color: #6b4a2a; }
+
+/* Dungeon: difficulty picker */
+.diff-pick { background: #161b22; border: 1px solid #30363d; border-radius: 12px; padding: 10px 12px; }
+.diff-label { font-weight: 800; margin-bottom: 8px; }
+.diff-row { display: flex; gap: 6px; flex-wrap: wrap; }
+.diff-row .diff-btn { flex: 1; min-width: 90px; border: 2px solid transparent; }
+.diff-row .diff-btn.sel { border-color: var(--diff); color: var(--diff); background: #0d1117; }
+.diff-desc { margin-top: 8px; }

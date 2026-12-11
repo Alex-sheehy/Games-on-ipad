@@ -5,7 +5,7 @@ JavaScript modules: no build step, no dependencies.
 
 | # | Game | Notes |
 |---|------|-------|
-| 1 | Dungeon | Turn-based pixel-art RPG: a persistent hero, the town of Brightwater (shops, selling, stash, training, bounty board), a 6-chapter main story ("The Sunken Flame") with lore pages on every floor, 8 side quests, pet companions (dog, hawk, cat, salamander), 10 torch-lit floors with waystones and town portals, elite monsters, bosses with two phases, fountains, shrines and mimics, bows & spells, rarity loot with legendary uniques, perks, a dragon. Auto-saves. |
+| 1 | Dungeon | Turn-based pixel-art RPG: a persistent hero, the town of Brightwater (shops, selling, stash, training, bounty board), a 6-chapter main story ("The Sunken Flame") with lore pages on every floor, 8 side quests, pet companions (dog, hawk, cat, salamander), 10 torch-lit floors with waystones and town portals, elite monsters, bosses with two phases, fountains, shrines and mimics, bows & spells, rarity loot with legendary uniques, perks, a dragon, four difficulty levels you can change at any time. Auto-saves. |
 | 2 | Ember Rift | Real-time action roguelite: joystick + dash, 3 acts, upgrades, permanent unlocks. |
 | 3 | Tiny Factory | Automation sim: miners, belts, smelters, assemblers, 8 goals. Auto-saves. |
 | 4–0 | Snake, Tetris, 2048, Minesweeper, Tic-Tac-Toe, Hangman, Tower Defense | Classics. |
