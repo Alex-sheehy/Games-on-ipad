@@ -2,8 +2,12 @@
 import { Dungeon, itemName, itemDesc, itemStats, idx, isGear, rarityOf, fmtStat } from './logic.js';
 import {
   W, H, T, THEMES, themeFor, CLASSES, PERKS, MAX_FLOOR, FOV_RADIUS, SPELLS, SLOTS, SLOT_OF,
-  UNIQUES, UNLOCKS, UPGRADES, KITS, SAVE_VERSION, MONSTERS, BOSSES,
+  UNIQUES, SAVE_VERSION, MONSTERS, BOSSES, TOWN_NAME, TRAINING,
 } from './data.js';
+import { NPCS, WELL_POS } from './town.js';
+import { PETS } from './pets.js';
+import { npcMarker, STORY_INTRO } from './quests.js';
+import { installTownPanels } from './townview.js';
 import { baked, blit, drawSprite, heroCanvas, itemSprite, itemPalette, itemPalKey, spriteColors } from './sprites.js';
 import { Fx, fillRound, circle, text, bar, clamp, smooth } from '../../core/draw.js';
 import { Camera } from '../../core/canvas.js';
@@ -11,6 +15,7 @@ import { keyDir, DIRS, Gesture, holdRepeat } from '../../core/input.js';
 import { el, tapButton, panel } from '../../core/ui.js';
 
 const SAVE_KEY = 'dungeon.save';
+// souls and upgrades from the old roguelike version (turned into gold and training)
 const META_KEY = 'dungeon.meta';
 const STEP_DELAY = 0.085;
 const TRAP_SPRITES = { spike: 'spike', alarm: 'alarm', teleport: 'tele' };
@@ -19,6 +24,17 @@ const KIND_LABEL = {
   weapon: 'Weapon', armor: 'Armor', bow: 'Bow', ring: 'Ring', amulet: 'Amulet', wand: 'Wand', spellbook: 'Spellbook',
   potion: 'Potion', mana: 'Potion', elixir: 'Potion', fireball: 'Scroll', teleport: 'Scroll', mapping: 'Scroll',
 };
+/** Town drawing needs a theme object too (tiles carry their own colours). */
+const TILE_NAMES = {
+  [T.LAVA]: 'Lava. It burns.', [T.LOCKED]: 'A locked vault door. Find the key.', [T.DOOR]: 'A door.', [T.WALL]: 'Solid rock.',
+  [T.GRASS]: 'Grass.', [T.PATH]: 'A cobbled street.', [T.WATER]: 'The river.', [T.TREE]: 'A tree.', [T.HOUSE]: 'A house.',
+  [T.ROOF]: 'A roof.', [T.HDOOR]: 'A door.', [T.FLOWERS]: 'Wildflowers.', [T.BRIDGE]: 'The old bridge.',
+};
+const MINI_TOWN = {
+  [T.PATH]: '#9a8a6c', [T.WATER]: '#2a5a8c', [T.TREE]: '#24401c', [T.HOUSE]: '#7a5232', [T.ROOF]: '#a8443a',
+  [T.HDOOR]: '#4a3020', [T.WELL]: '#5fd6e8', [T.BRIDGE]: '#9a6a3a', [T.FLOWERS]: '#4f8a3a',
+};
+const TOWN_THEME = { name: TOWN_NAME, wallPal: {}, floorPal: {} };
 const BOOK_TINTS = { firebolt: 'firebolt', frost: 'frost', lightning: 'lightning', heal: 'heal', blink: 'blink', nova: 'nova' };
 
 export default {
@@ -51,8 +67,13 @@ function spellIcon(id, size = 40) {
   return itemIcon({ kind: 'spellbook', spell: BOOK_TINTS[id] }, size);
 }
 
-function defaultMeta() {
-  return { souls: 0, unlocked: {}, upgrades: {}, kit: null, stats: { runs: 0, wins: 0, bestFloor: 0, souls: 0 } };
+/** Old meta progress: souls → gold (×3), upgrades → training. */
+function legacyBonus(store) {
+  const m = store.get(META_KEY, null);
+  if (!m) return null;
+  const trained = {};
+  for (const id of ['vitality', 'pockets', 'fortune', 'wisdom']) if (m.upgrades && m.upgrades[id]) trained[id] = m.upgrades[id];
+  return { gold: (m.souls || 0) * 3, trained, souls: m.souls || 0 };
 }
 
 class DungeonView {
@@ -100,7 +121,8 @@ class DungeonView {
   }
 
   save() {
-    if (this.g && !this.g.over) this.host.store.set(SAVE_KEY, this.g.serialize());
+    // a fallen hero is saved too: loading wakes them up in town
+    if (this.g) this.host.store.set(SAVE_KEY, this.g.serialize());
   }
 
   resize(w, h) {
@@ -109,154 +131,84 @@ class DungeonView {
     if (this.g) this.snapVisuals();
   }
 
-  // ---------------------------------------------------------------- meta progress
-  meta() {
-    const m = this.host.store.get(META_KEY, null) || {};
-    const d = defaultMeta();
-    return { ...d, ...m, unlocked: { ...m.unlocked }, upgrades: { ...m.upgrades }, stats: { ...d.stats, ...m.stats } };
-  }
-
-  setMeta(m) {
-    this.host.store.set(META_KEY, m);
-  }
-
-  /** Add a finished run's souls to the meta save. Returns the souls earned. */
-  recordRun(g) {
-    const m = this.meta();
-    const earned = g.souls();
-    m.souls += earned;
-    m.stats.runs++;
-    m.stats.souls += earned;
-    if (g.won) m.stats.wins++;
-    m.stats.bestFloor = Math.max(m.stats.bestFloor, g.floor);
-    this.setMeta(m);
-    return earned;
-  }
-
   // ---------------------------------------------------------------- start panel
   showStartPanel() {
-    const m = this.meta();
     const saved = this.host.store.get(SAVE_KEY, null);
     const body = el('div', { class: 'choices' });
-    body.append(el('div', { class: 'souls-bar' },
-      el('div', {}, el('b', {}, `💀 ${m.souls} souls`), el('span', {}, m.stats.runs ? `${m.stats.runs} runs · ${m.stats.wins} wins · best floor ${m.stats.bestFloor}` : 'Every run earns souls, even when you die.')),
-      el('button', { class: 'btn warn', onclick: () => this.showUpgrades() }, '⬆ Upgrades')));
-
-    if (saved && !saved.over) {
-      if (saved.version === SAVE_VERSION && CLASSES[saved.cls]) {
-        const c = CLASSES[saved.cls];
-        body.append(el('button', {
-          class: 'choice legendary',
-          onclick: () => {
-            this.closePanel();
-            this.begin(Dungeon.load(saved));
-          },
-        }, el('b', {}, '▶ Continue run'), `${c.name}, level ${saved.p.lvl}, floor ${saved.floor} of ${MAX_FLOOR}`));
-      } else {
+    let hero = null;
+    if (saved) {
+      if (saved.version === SAVE_VERSION && CLASSES[saved.cls]) hero = saved;
+      else {
         this.host.store.remove(SAVE_KEY);
-        body.append(el('div', { class: 'note' }, 'Your saved run was made with an older version of the Dungeon and can’t be continued. Start a new one!'));
+        body.append(el('div', { class: 'note' }, 'Your saved run was made with an older version of the Dungeon and can’t be continued. Start a new hero!'));
       }
     }
-
-    const kits = KITS.filter((k) => m.unlocked[k]);
-    if (kits.length) {
-      const row = el('div', { class: 'kits' }, el('span', {}, 'Starting kit:'));
-      for (const k of [null, ...kits]) {
-        row.append(el('button', {
-          class: `btn ${m.kit === k ? 'sel' : ''}`,
-          onclick: () => {
-            const mm = this.meta();
-            mm.kit = k;
-            this.setMeta(mm);
-            this.showStartPanel();
-          },
-        }, k ? UNLOCKS[k].name.replace(' kit', '') : 'None'));
-      }
-      body.append(row);
-    }
-
-    for (const [id, c] of Object.entries(CLASSES)) {
-      const locked = c.locked && !m.unlocked[id];
-      const hero = heroCanvas(id, { weapon: c.weapon, armor: c.armor || null, bow: !!c.bow });
+    if (hero) {
+      const c = CLASSES[hero.cls];
+      const where = hero.zone === 'town' ? `in ${TOWN_NAME}` : `on floor ${hero.floor}`;
       body.append(el('button', {
-        class: `choice row ${locked ? 'locked' : ''}`,
+        class: 'choice row legendary',
+        onclick: () => {
+          this.closePanel();
+          this.begin(Dungeon.load(saved));
+        },
+      }, spriteIcon(heroCanvas(hero.cls, { weapon: hero.p.weapon && hero.p.weapon.base, armor: hero.p.armor && hero.p.armor.base, bow: !!hero.p.ranged }), 56),
+      el('div', {}, el('b', {}, '▶ Continue'), `${c.name}, level ${hero.p.lvl}, ${where} · $${hero.p.gold}`)));
+      body.append(el('h3', {}, 'Or start over with a new hero'), el('div', { class: 'sub' }, 'This replaces your current hero.'));
+    } else {
+      body.append(el('div', { class: 'story' }, ...STORY_INTRO.map((t) => el('p', {}, t))));
+    }
+    const legacy = legacyBonus(this.host.store);
+    if (legacy && legacy.souls) {
+      body.append(el('div', { class: 'souls-bar' }, el('div', {}, el('b', {}, `💀 ${legacy.souls} souls → $${legacy.gold}`),
+        el('span', {}, 'Souls from the old roguelike become gold for your next new hero, and your upgrades become training.'))));
+    }
+    for (const [id, c] of Object.entries(CLASSES)) {
+      const art = heroCanvas(id, { weapon: c.weapon, armor: c.armor || null, bow: !!c.bow });
+      body.append(el('button', {
+        class: 'choice row',
         style: { borderLeft: `6px solid ${c.color}` },
         onclick: () => {
-          if (locked) {
-            this.showUpgrades();
-            return;
-          }
-          this.host.store.remove(SAVE_KEY);
-          this.closePanel();
-          const mm = this.meta();
-          const kit = mm.kit && mm.unlocked[mm.kit] ? mm.kit : null;
-          this.begin(Dungeon.newRun(id, undefined, { kit, upgrades: mm.upgrades }));
+          const go = () => {
+            this.host.store.remove(SAVE_KEY);
+            const bonus = legacyBonus(this.host.store);
+            this.host.store.remove(META_KEY);
+            this.closePanel();
+            const g = Dungeon.newHero(id, undefined, bonus ? { gold: bonus.gold, trained: bonus.trained } : {});
+            this.begin(g);
+            this.showIntro();
+          };
+          if (hero) this.confirm(`Start a new ${c.name}?`, `Your level ${hero.p.lvl} ${CLASSES[hero.cls].name} will be gone for good.`, go);
+          else go();
         },
-      }, spriteIcon(hero, 56),
-      el('div', {}, el('b', { style: { color: c.color } }, locked ? `🔒 ${c.name}` : `New ${c.name}`),
-        locked ? `Unlock for ${UNLOCKS[id].cost} souls. ${c.desc}` : c.desc,
+      }, spriteIcon(art, 56),
+      el('div', {}, el('b', { style: { color: c.color } }, `New ${c.name}`), c.desc,
         el('div', { class: 'sub' }, `HP ${c.hp} · mana ${c.mp} · crit ${Math.round(c.crit * 100)}% · dodge ${Math.round(c.dodge * 100)}%`))));
     }
-    this.openPanel({ title: 'Choose your hero', body, closable: false });
+    this.openPanel({ title: hero ? 'Dungeon' : 'Choose your hero', body, closable: false });
   }
 
-  showUpgrades() {
-    const render = () => {
-      const m = this.meta();
-      const rows = [el('div', { class: 'souls-bar' }, el('div', {}, el('b', {}, `💀 ${m.souls} souls`), el('span', {}, 'Unlocks and upgrades are permanent.')))];
-      rows.push(el('h3', {}, 'Unlocks'));
-      for (const [id, u] of Object.entries(UNLOCKS)) {
-        const have = !!m.unlocked[id];
-        const icon = id === 'ranger' ? spriteIcon(heroCanvas('ranger', { weapon: 'Dagger', bow: true }), 40)
-          : itemIcon(id === 'archer' ? { kind: 'bow', base: 'Shortbow' } : id === 'scholar' ? { kind: 'spellbook', spell: 'lightning' } : { kind: 'mapping' }, 40);
-        rows.push(el('div', { class: 'choice row' }, icon,
-          el('div', {}, el('b', {}, u.name), u.desc),
-          have ? el('span', { class: 'owned' }, '✓') : el('button', {
-            class: 'btn good',
-            disabled: m.souls < u.cost,
-            onclick: () => {
-              const mm = this.meta();
-              if (mm.souls < u.cost) return;
-              mm.souls -= u.cost;
-              mm.unlocked[id] = true;
-              if (u.kit && !mm.kit) mm.kit = id;
-              this.setMeta(mm);
-              this.host.audio.play('level');
-              render();
-            },
-          }, `💀 ${u.cost}`)));
-      }
-      rows.push(el('h3', {}, 'Upgrades'));
-      for (const [id, u] of Object.entries(UPGRADES)) {
-        const lvl = m.upgrades[id] || 0;
-        const max = u.cost.length;
-        const pips = el('span', { class: 'pips' }, '●'.repeat(lvl) + '○'.repeat(max - lvl));
-        rows.push(el('div', { class: 'choice row' },
-          el('div', {}, el('b', {}, u.name, ' ', pips), u.desc + (max > 1 ? ' per level' : '')),
-          lvl >= max ? el('span', { class: 'owned' }, 'MAX') : el('button', {
-            class: 'btn good',
-            disabled: m.souls < u.cost[lvl],
-            onclick: () => {
-              const mm = this.meta();
-              const l = mm.upgrades[id] || 0;
-              if (l >= max || mm.souls < u.cost[l]) return;
-              mm.souls -= u.cost[l];
-              mm.upgrades[id] = l + 1;
-              this.setMeta(mm);
-              this.host.audio.play('pickup');
-              render();
-            },
-          }, `💀 ${u.cost[lvl]}`)));
-      }
-      body.replaceChildren(...rows);
-    };
-    const body = el('div', { class: 'choices' });
-    render();
-    this.openPanel({ title: 'Upgrades', body, closable: false, buttons: [{ label: '◀ Back', onClick: () => setTimeout(() => this.showStartPanel(), 0) }] });
+  confirm(title, text, onYes) {
+    this.openPanel({
+      title,
+      body: el('div', { class: 'note' }, text),
+      closable: false,
+      buttons: [{ label: 'Yes', cls: 'bad', onClick: () => setTimeout(onYes, 0) }, { label: 'No', onClick: () => setTimeout(() => this.showStartPanel(), 0) }],
+    });
+  }
+
+  showIntro() {
+    this.openPanel({
+      title: 'The Sunken Flame',
+      body: el('div', { class: 'story' }, ...STORY_INTRO.map((t) => el('p', {}, t)),
+        el('p', { class: 'sub' }, 'Tap a townsperson to talk. A ! means they have a job for you, a ? that you can hand something in. The well in the square leads down into the dungeon.')),
+      buttons: [{ label: 'Find Elder Maren', cls: 'good' }],
+    });
   }
 
   begin(g) {
     this.g = g;
+    this.petv = null;
     this.ended = false;
     this.fx.clear();
     this.shots = [];
@@ -276,6 +228,7 @@ class DungeonView {
     this.vis.clear();
     for (const m of g.monsters) this.vis.set(m.uid, { x: m.x, y: m.y, bx: 0, by: 0, flash: 0, face: m.x > g.p.x ? -1 : 1 });
     Object.assign(this.pv, { x: g.p.x, y: g.p.y, bx: 0, by: 0 });
+    this.petv = g.pet ? { x: g.pet.x, y: g.pet.y, bx: 0, by: 0, flash: 0, face: 1 } : null;
     const c = this.world(g.p.x, g.p.y);
     this.cam.snap(c.x, c.y);
   }
@@ -324,13 +277,12 @@ class DungeonView {
     const g = this.g;
     this.drainEvents();
     if (g.over) {
+      // fallen: wake up in town after a moment
       this.auto = null;
       this.aim = null;
-      this.host.store.remove(SAVE_KEY);
       if (!this.ended) {
         this.ended = true;
-        const earned = this.recordRun(g);
-        setTimeout(() => this.showSummary(g, earned), g.won ? 1100 : 800);
+        setTimeout(() => this.showDeath(g), 900);
       }
     } else {
       if (g.turn % 10 === 0) this.save();
@@ -366,6 +318,10 @@ class DungeonView {
     if (this.busy) return;
     this.aim = null;
     const g = this.g;
+    if (g.inTown) {
+      this.walkTo(WELL_POS.x, WELL_POS.y);
+      return;
+    }
     const near = g.visibleMonsters().filter((m) => m.awake && Math.abs(m.x - g.p.x) + Math.abs(m.y - g.p.y) <= 6);
     if (near.length) {
       this.host.toast('Enemies nearby!');
@@ -383,6 +339,20 @@ class DungeonView {
       this.host.toast(g.floor === MAX_FLOOR ? 'Nothing left to explore. Find the dragon!' : 'Nothing more to explore here.');
     }
     this.refreshControls();
+  }
+
+  /** Walk to a tile (or up to a person/object and talk to them). */
+  walkTo(tx, ty) {
+    const g = this.g;
+    if (!g.pathTo(tx, ty)) {
+      this.marker = { x: tx, y: ty, t: 0.5, bad: true };
+      return false;
+    }
+    this.marker = { x: tx, y: ty, t: 0.6 };
+    this.auto = { kind: 'path', tx, ty, seen: this.visibleIds() };
+    this.autoT = 0;
+    this.refreshControls();
+    return true;
   }
 
   visibleIds() {
@@ -405,9 +375,9 @@ class DungeonView {
     const [dx, dy] = path[0];
     const hp = g.p.hp, floor = g.floor;
     const nx = g.p.x + dx, ny = g.p.y + dy;
-    const attacking = !!g.monsterAt(nx, ny) || g.isMerchant(nx, ny);
+    const attacking = !!g.monsterAt(nx, ny) || g.isMerchant(nx, ny) || !!g.npcAt(nx, ny) || g.tile(nx, ny) === T.WELL;
     this.act(() => g.move(dx, dy), { keepAuto: true });
-    if (!this.auto || g.over || g.floor !== floor || g.p.hp < hp || attacking) return false;
+    if (!this.auto || g.over || g.floor !== floor || g.p.hp < hp || attacking || g.tile(g.p.x, g.p.y) === T.WAYSTONE) return false;
     for (const id of this.visibleIds()) {
       if (!a.seen.has(id)) {
         const m = g.monsters.find((mm) => mm.uid === id);
@@ -432,7 +402,14 @@ class DungeonView {
     }
     const dx = tx - g.p.x, dy = ty - g.p.y;
     if (dx === 0 && dy === 0) {
-      this.act(() => g.wait());
+      if (g.tile(tx, ty) === T.WAYSTONE) this.showWaystone();
+      else this.act(() => g.wait());
+      return;
+    }
+    // talk to townsfolk / use the well from a distance: walk over first
+    if (g.npcAt(tx, ty) || g.tile(tx, ty) === T.WELL) {
+      if (Math.abs(dx) + Math.abs(dy) === 1) this.act(() => g.move(dx, dy));
+      else this.walkTo(tx, ty);
       return;
     }
     if (Math.abs(dx) + Math.abs(dy) === 1) {
@@ -472,6 +449,16 @@ class DungeonView {
       };
     } else if (g.isMerchant(tx, ty)) {
       info = { title: 'Merchant', text: 'Bump into them to trade.', canvas: baked('merchant') };
+    } else if (g.npcAt(tx, ty)) {
+      const n = NPCS[g.npcAt(tx, ty).id];
+      info = { title: n.name, text: `${n.title}. Tap to talk.`, canvas: baked(n.sprite), color: n.color };
+    } else if (g.pet && !g.pet.ko && g.pet.x === tx && g.pet.y === ty) {
+      const pd = PETS[g.pet.id];
+      info = { title: `${pd.name} the ${pd.kind.toLowerCase()}`, text: `Level ${g.petData[g.pet.id].lvl} · HP ${g.pet.hp}/${g.petMax()}`, canvas: baked(`pet_${g.pet.id}`), color: pd.color };
+    } else if (g.tile(tx, ty) === T.WELL) {
+      info = { title: 'The old well', text: 'Leads down into the dungeon. Tap to climb down.', canvas: baked('well') };
+    } else if (g.tile(tx, ty) === T.WAYSTONE) {
+      info = { title: 'Waystone', text: 'Step on it to return to town.', canvas: baked('waystone') };
     } else if (o) {
       const r = rarityOf(o.item);
       info = { title: itemName(o.item), text: itemDesc(o.item), canvas: itemCanvas(o.item), color: isGear(o.item) ? r.color : '#e6edf3' };
@@ -480,7 +467,7 @@ class DungeonView {
     } else {
       const tr = g.trapAt(tx, ty);
       const t = g.tile(tx, ty);
-      const msg = tr && tr.known ? `A ${tr.type} trap.` : t === T.LAVA ? 'Lava. It burns.' : t === T.LOCKED ? 'A locked vault door. Find the key.' : t === T.DOOR ? 'A door.' : t === T.WALL ? 'Solid rock.' : 'Floor.';
+      const msg = tr && tr.known ? `A ${tr.type} trap.` : TILE_NAMES[t] || 'Floor.';
       info = { title: msg, text: '' };
       if (tr && tr.known) info.canvas = baked(TRAP_SPRITES[tr.type]);
     }
@@ -687,13 +674,94 @@ class DungeonView {
         case 'mattack': {
           const m = g.monsters.find((mm) => mm.uid === e.uid);
           const v = this.vis.get(e.uid);
+          const tx = e.tx !== undefined ? e.tx : g.p.x, ty = e.ty !== undefined ? e.ty : g.p.y;
           if (m && v) {
-            if (g.p.x !== m.x) v.face = Math.sign(g.p.x - m.x);
-            v.bx = (g.p.x - m.x) * 0.35;
-            v.by = (g.p.y - m.y) * 0.35;
+            if (tx !== m.x) v.face = Math.sign(tx - m.x);
+            v.bx = (tx - m.x) * 0.35;
+            v.by = (ty - m.y) * 0.35;
           }
           break;
         }
+        case 'petattack': {
+          const pv = this.petv;
+          if (pv && !e.ranged) {
+            if (e.x !== g.pet.x) pv.face = Math.sign(e.x - g.pet.x);
+            pv.bx = (e.x - g.pet.x) * 0.35;
+            pv.by = (e.y - g.pet.y) * 0.35;
+          } else if (pv) {
+            this.shots.push({ t: 0, dur: 0.12, kind: 'peck', x0: g.pet.x, y0: g.pet.y, x1: e.x, y1: e.y, color: '#efe6d6' });
+          }
+          break;
+        }
+        case 'pethurt': {
+          const c = at(e.x, e.y);
+          if (this.petv) this.petv.flash = 0.25;
+          this.fx.text(c.x, c.y - ts * 0.3, `-${e.dmg}`, '#ffab91', { size: 16 });
+          A.play('hit');
+          break;
+        }
+        case 'petmiss': {
+          const c = at(e.x, e.y);
+          this.fx.text(c.x, c.y - ts * 0.3, 'dodge', '#8b949e', { size: 13 });
+          break;
+        }
+        case 'petko': {
+          const c = at(e.x, e.y);
+          this.fx.burst(c.x, c.y, { n: 18, color: '#ffab91', speed: ts * 3, life: 0.6 });
+          this.host.toast(`${PETS[g.pet.id].name} is knocked out and heads home`);
+          A.play('lose');
+          break;
+        }
+        case 'petlevel': {
+          const c = at(e.x, e.y);
+          this.fx.text(c.x, c.y - ts * 0.7, 'PET LEVEL UP!', '#ffd54f', { size: 16, life: 1.2, vy: -30 });
+          this.fx.burst(c.x, c.y, { n: 24, color: '#ffd54f', speed: ts * 4, life: 0.7 });
+          A.play('level');
+          break;
+        }
+        case 'npc':
+          this.auto = null;
+          this.aim = null;
+          setTimeout(() => this.showNpc(e.id), 0);
+          break;
+        case 'well':
+          this.auto = null;
+          setTimeout(() => this.showWell(), 0);
+          break;
+        case 'waystone':
+          this.auto = null;
+          this.aim = null;
+          A.play('level');
+          setTimeout(() => this.showWaystone(), 250);
+          break;
+        case 'enter':
+        case 'town':
+          this.snapVisuals();
+          this.shots = [];
+          this.beams = [];
+          this.ghosts = [];
+          this.aim = null;
+          this.auto = null;
+          this.fx.clear();
+          this.host.toast(e.t === 'town' ? TOWN_NAME : `Floor ${g.floor}: ${g.theme().name}`);
+          this.host.store.record(this.host.id, g.score());
+          this.save();
+          A.play(e.t === 'town' ? 'pickup' : 'level');
+          break;
+        case 'quest':
+          if (e.state === 'active' && e.n) this.host.toast(`${e.n}/${e.of}`);
+          if (e.state === 'ready') {
+            this.host.toast('Quest ready to hand in!');
+            A.play('level');
+          }
+          break;
+        case 'questdone':
+          A.play('win');
+          break;
+        case 'win':
+          this.fx.shake(10, 0.6);
+          if (e.first) setTimeout(() => this.host.toast('Vyrnax is slain! Return to Elder Maren.', 3000), 900);
+          break;
         case 'heal':
           if (!e.quiet) {
             const c = at(g.p.x, g.p.y);
@@ -736,6 +804,7 @@ class DungeonView {
           break;
         }
         case 'descend':
+          this.host.store.record(this.host.id, g.score());
           this.snapVisuals();
           this.shots = [];
           this.beams = [];
@@ -909,6 +978,18 @@ class DungeonView {
     pv.bx -= pv.bx * kb;
     pv.by -= pv.by * kb;
     pv.flash = Math.max(0, pv.flash - dt);
+    // the pet
+    if (g.pet && !g.pet.ko) {
+      if (!this.petv) this.petv = { x: g.pet.x, y: g.pet.y, bx: 0, by: 0, flash: 0, face: 1 };
+      const v = this.petv;
+      if (Math.hypot(g.pet.x - v.x, g.pet.y - v.y) > 4) Object.assign(v, { x: g.pet.x, y: g.pet.y });
+      if (Math.abs(g.pet.x - v.x) > 0.05) v.face = g.pet.x > v.x ? 1 : -1;
+      v.x += (g.pet.x - v.x) * k;
+      v.y += (g.pet.y - v.y) * k;
+      v.bx -= v.bx * kb;
+      v.by -= v.by * kb;
+      v.flash = Math.max(0, v.flash - dt);
+    } else this.petv = null;
     for (const s of this.shots) {
       s.t += dt;
       if (s.t >= s.dur && !s.done) {
@@ -951,7 +1032,7 @@ class DungeonView {
     const g = this.g;
     if (!g) return;
     const ts = this.ts;
-    const th = THEMES[themeFor(g.floor)];
+    const th = g.inTown ? TOWN_THEME : THEMES[themeFor(g.floor)];
     this.theme = th;
 
     ctx.save();
@@ -982,11 +1063,13 @@ class DungeonView {
       this.shadow(ctx, g.merchant.x * ts + ts / 2, g.merchant.y * ts + ts * 0.9, ts * 0.3);
       drawSprite(ctx, 'merchant', g.merchant.x * ts + ts / 2, g.merchant.y * ts + ts / 2, ts, { frame });
     }
+    if (g.inTown) this.drawTownFolk(ctx, g, frame);
 
     // fog over remembered tiles; visible tiles fade with distance from the hero
     const px = this.pv.x, py = this.pv.y;
     const R = g.fovRadius();
     for (let y = y0; y <= y1; y++) {
+      if (g.inTown) break;
       for (let x = x0; x <= x1; x++) {
         const i = idx(x, y);
         if (!g.explored[i]) continue;
@@ -1025,6 +1108,8 @@ class DungeonView {
       const v = this.vis.get(m.uid) || { x: m.x, y: m.y, bx: 0, by: 0, flash: 0, face: 1 };
       this.drawMonster(ctx, m, (v.x + v.bx) * ts + ts / 2, (v.y + v.by) * ts + ts / 2, v);
     }
+    if (this.petv && g.pet && !g.pet.ko) this.drawPet(ctx, g, (this.petv.x + this.petv.bx) * ts + ts / 2, (this.petv.y + this.petv.by) * ts + ts / 2);
+    if (g.inTown) this.drawMarkers(ctx, g);
     this.drawPlayer(ctx, g, (this.pv.x + this.pv.bx) * ts + ts / 2, (this.pv.y + this.pv.by) * ts + ts / 2);
 
     for (const s of this.shots) {
@@ -1154,6 +1239,10 @@ class DungeonView {
   }
 
   drawTile(ctx, g, th, x, y, t) {
+    if (t >= T.GRASS) {
+      this.drawTownTile(ctx, g, x, y, t);
+      return;
+    }
     if (t === T.WALL) {
       const below = g.tile(x, y + 1);
       this.tileSprite(ctx, below === T.WALL || below === undefined ? 'wall' : 'wallface', x, y, th.wallPal);
@@ -1169,7 +1258,77 @@ class DungeonView {
     } else if (t === T.OPEN) {
       const horiz = g.tile(x - 1, y) === T.WALL && g.tile(x + 1, y) === T.WALL;
       this.tileSprite(ctx, 'open', x, y, th.floorPal, { rot: horiz ? 0 : Math.PI / 2 });
+    } else if (t === T.WAYSTONE) {
+      const lit = g.waystones.includes(g.floor) || g.floor === MAX_FLOOR;
+      const ts = this.ts;
+      if (lit) {
+        ctx.globalAlpha = 0.25 + 0.12 * Math.sin(this.time * 3);
+        circle(ctx, x * ts + ts / 2, y * ts + ts / 2, ts * 0.5, '#ffe08a');
+        ctx.globalAlpha = 1;
+      }
+      drawSprite(ctx, 'waystone', x * ts + ts / 2, y * ts + ts / 2, ts, { pal: { c: lit ? '#ffe08a' : '#5fd6e8' }, cacheKey: lit ? 'lit' : 'dim' });
     }
+  }
+
+  drawTownTile(ctx, g, x, y, t) {
+    const ts = this.ts, cx = x * ts + ts / 2, cy = y * ts + ts / 2;
+    const hsh = ((x * 73856093) ^ (y * 19349663)) >>> 0;
+    const under = t === T.WELL ? 'path' : t === T.WATER || t === T.BRIDGE ? 'water' : 'grass';
+    if (t === T.GRASS || t === T.FLOWERS || t === T.TREE) drawSprite(ctx, hsh % 5 ? 'grass' : 'grass2', cx, cy, ts);
+    switch (t) {
+      case T.PATH: drawSprite(ctx, 'path', cx, cy, ts); break;
+      case T.WATER: drawSprite(ctx, 'water', cx, cy, ts, { frame: Math.floor(this.time * 1.2 + (x + y) * 0.37) % 2 }); break;
+      case T.BRIDGE: drawSprite(ctx, 'bridge', cx, cy, ts); break;
+      case T.FLOWERS: drawSprite(ctx, 'flowers', cx, cy, ts, { flip: hsh % 2 === 0 }); break;
+      case T.TREE: drawSprite(ctx, 'tree', cx, cy, ts, { flip: hsh % 2 === 0 }); break;
+      case T.HOUSE: drawSprite(ctx, hsh % 3 === 0 ? 'house2' : 'house', cx, cy, ts); break;
+      case T.ROOF: drawSprite(ctx, 'roof', cx, cy, ts); break;
+      case T.HDOOR: drawSprite(ctx, 'hdoor', cx, cy, ts); break;
+      case T.WELL:
+        drawSprite(ctx, under, cx, cy, ts);
+        drawSprite(ctx, 'well', cx, cy, ts);
+        break;
+      default: break;
+    }
+  }
+
+  drawTownFolk(ctx, g, frame) {
+    const ts = this.ts;
+    for (const n of g.npcs) {
+      const def = NPCS[n.id];
+      const cx = n.x * ts + ts / 2, cy = n.y * ts + ts / 2;
+      this.shadow(ctx, cx, cy + ts * 0.38, ts * 0.3);
+      // townsfolk turn to face the hero
+      drawSprite(ctx, def.sprite, cx, cy, ts, { frame: def.object ? 0 : frame, flip: !def.object && g.p.x < n.x });
+    }
+  }
+
+  drawMarkers(ctx, g) {
+    const ts = this.ts;
+    const bob = Math.sin(this.time * 4) * ts * 0.06;
+    for (const n of g.npcs) {
+      const mk = npcMarker(g, n.id);
+      if (!mk) continue;
+      const cx = n.x * ts + ts / 2, cy = n.y * ts - ts * 0.15 + bob;
+      circle(ctx, cx, cy, ts * 0.22, mk === '?' ? '#ffd54f' : '#f4f1ea');
+      text(ctx, mk, cx, cy + 1, { size: ts * 0.32, color: '#1b1622', weight: '900' });
+    }
+    // the well
+    const wx = WELL_POS.x * ts + ts / 2, wy = WELL_POS.y * ts - ts * 0.15 + bob;
+    if (!g.deepest) {
+      circle(ctx, wx, wy, ts * 0.22, '#5fd6e8');
+      text(ctx, '▼', wx, wy + 1, { size: ts * 0.26, color: '#1b1622', weight: '900' });
+    }
+  }
+
+  drawPet(ctx, g, cx, cy) {
+    const ts = this.ts, v = this.petv, key = `pet_${g.pet.id}`;
+    const frame = Math.floor(this.time * 3) % 2;
+    this.shadow(ctx, cx, cy + ts * 0.38, ts * 0.26);
+    blit(ctx, baked(key, { frame }), cx, cy, ts, { flip: v.face < 0 });
+    if (v.flash > 0) blit(ctx, baked(key, { frame, silhouette: '#ff3333' }), cx, cy, ts, { flip: v.face < 0, alpha: Math.min(1, v.flash * 4) });
+    const st = g.petMax();
+    if (g.pet.hp < st) bar(ctx, cx - ts * 0.35, cy - ts * 0.45, ts * 0.7, Math.max(3, ts * 0.07), g.pet.hp / st, '#81c784');
   }
 
   shadow(ctx, cx, cy, r) {
@@ -1263,7 +1422,7 @@ class DungeonView {
     const p = g.p;
     const pad = 10;
     const bw = Math.min(240, w * 0.42);
-    fillRound(ctx, pad - 6, pad - 6, bw + 12, 80, 10, 'rgba(13,17,23,0.78)');
+    fillRound(ctx, pad - 6, pad - 6, bw + 12, g.pet ? 96 : 80, 10, 'rgba(13,17,23,0.78)');
     const low = p.hp <= p.maxhp * 0.3;
     bar(ctx, pad, pad, bw, 16, p.hp / p.maxhp, low ? '#ff5555' : '#4caf50');
     text(ctx, `HP ${p.hp}/${p.maxhp}`, pad + bw / 2, pad + 8.5, { size: 12, color: '#fff' });
@@ -1272,7 +1431,13 @@ class DungeonView {
     bar(ctx, pad, pad + 34, bw, 5, p.xp / g.xpNeeded(), '#ebcb8b');
     const keys = p.keys ? `  🔑${p.keys}` : '';
     const arrows = p.ranged || p.arrows ? ` · 🏹${p.arrows}` : '';
-    text(ctx, `F${g.floor}/${MAX_FLOOR} ${g.theme().name} · Lv ${p.lvl} · ⚔${g.atk()} 🛡${g.def()} · $${p.gold}${arrows}${keys}`, pad, pad + 56, { size: 13, color: '#e6edf3', align: 'left', weight: '600' });
+    const where = g.inTown ? TOWN_NAME : `F${g.floor}/${MAX_FLOOR} ${g.theme().name}`;
+    text(ctx, `${where} · Lv ${p.lvl} · ⚔${g.atk()} 🛡${g.def()} · $${p.gold}${arrows}${keys}`, pad, pad + 56, { size: 13, color: '#e6edf3', align: 'left', weight: '600' });
+    if (g.pet) {
+      const st = PETS[g.pet.id];
+      const status = g.pet.ko ? 'resting at home' : `${g.pet.hp}/${g.petMax()} HP`;
+      text(ctx, `${st.name}: ${status}`, pad, pad + 74, { size: 12, color: g.pet.ko ? '#8b949e' : '#ffab91', align: 'left', weight: '600' });
+    }
 
     // minimap
     const s = clamp(Math.floor(Math.min((w * 0.26) / W, (h * 0.26) / H)), 2, 4);
@@ -1283,7 +1448,8 @@ class DungeonView {
         const i = idx(x, y);
         if (!g.explored[i]) continue;
         const t = g.tiles[i];
-        ctx.fillStyle = t === T.WALL ? '#3b4252' : t === T.LAVA ? '#b3361a' : t === T.LOCKED ? '#a8842c' : g.seen.has(i) ? '#6b6252' : '#3f3a31';
+        ctx.fillStyle = g.inTown ? (MINI_TOWN[t] || '#467a34')
+          : t === T.WALL ? '#3b4252' : t === T.LAVA ? '#b3361a' : t === T.LOCKED ? '#a8842c' : t === T.WAYSTONE ? '#ffe08a' : g.seen.has(i) ? '#6b6252' : '#3f3a31';
         ctx.fillRect(mx + x * s, my + y * s, s, s);
       }
     }
@@ -1299,6 +1465,10 @@ class DungeonView {
       if (!g.seen.has(idx(m.x, m.y))) continue;
       ctx.fillStyle = '#ff5555';
       ctx.fillRect(mx + m.x * s, my + m.y * s, s, s);
+    }
+    for (const n of g.npcs || []) {
+      ctx.fillStyle = npcMarker(g, n.id) ? '#ffd54f' : NPCS[n.id].color;
+      ctx.fillRect(mx + n.x * s - 1, my + n.y * s - 1, s + 2, s + 2);
     }
     ctx.fillStyle = '#ffffff';
     ctx.fillRect(mx + p.x * s - 1, my + p.y * s - 1, s + 2, s + 2);
@@ -1411,6 +1581,9 @@ class DungeonView {
       case 'l':
         this.showLog();
         return true;
+      case 'j':
+        this.showJournal();
+        return true;
       default:
         return false;
     }
@@ -1438,10 +1611,11 @@ class DungeonView {
     this.btnShoot = tapButton('🏹', () => this.startShoot());
     this.btnSpells = tapButton('✨', () => this.showSpells(), 'magic');
     this.btnBag = tapButton('🎒 Bag', () => this.showBag());
+    this.btnJournal = tapButton('📜', () => this.showJournal());
     this.mainGroups = [
       dpad,
       el('div', { class: 'group' }, this.btnExplore, this.btnWait),
-      el('div', { class: 'group' }, this.btnPotion, this.btnAbility, this.btnShoot, this.btnSpells, this.btnBag),
+      el('div', { class: 'group' }, this.btnPotion, this.btnAbility, this.btnShoot, this.btnSpells, this.btnBag, this.btnJournal),
     ];
     // aim bar: shown instead of the normal controls while aiming
     this.aimText = el('span', { class: 'aim-text' }, '');
@@ -1478,6 +1652,9 @@ class DungeonView {
     this.btnSpells.replaceChildren('✨ Spells', el('small', {}, `${p.mp}/${p.maxmp} mana`));
     this.btnSpells.disabled = !p.spells.length && !wands;
     this.btnBag.textContent = `🎒 ${p.bag.length}/${g.bagSize()}`;
+    this.btnExplore.replaceChildren(g.inTown ? '⬇ To the well' : '🧭 Explore');
+    const ready = Object.values(g.quests).some((q) => q.state === 'ready');
+    this.btnJournal.replaceChildren('📜 Quests', el('small', {}, ready ? 'ready!' : `${Object.values(g.quests).filter((q) => q.state === 'active').length} active`));
   }
 
   showPerks() {
@@ -1535,7 +1712,7 @@ class DungeonView {
         `${SPELLS[it.spell].name} · ${it.charges}/${it.max} charges`,
         el('div', { class: 'sub' }, it.charges ? (ok ? 'No mana needed' : 'no enemy in range') : 'empty'))));
     });
-    if (!rows.length) rows.push(el('div', { class: 'note' }, 'You know no spells yet. Spellbooks are found in the dungeon and sold by merchants.'));
+    if (!rows.length) rows.push(el('div', { class: 'note' }, 'You know no spells yet. Spellbooks are found in the dungeon and sold by Madame Orsa in town.'));
     this.openPanel({ title: `Spells · ${p.mp}/${p.maxmp} mana`, body: el('div', { class: 'choices' }, ...rows) });
   }
 
@@ -1681,7 +1858,7 @@ class DungeonView {
         },
       });
     }
-    buttons.push({ label: 'Drop', onClick: () => { if (!g.dropItem(i)) this.host.toast(g.log[g.log.length - 1].text); this.refreshControls(); back(); } });
+    if (!g.inTown) buttons.push({ label: 'Drop', onClick: () => { if (!g.dropItem(i)) this.host.toast(g.log[g.log.length - 1].text); this.refreshControls(); back(); } });
     buttons.push({ label: '◀ Back', onClick: back });
     this.showItemCard(it, buttons);
   }
@@ -1693,44 +1870,26 @@ class DungeonView {
     this.openPanel({ title: 'Message log', body: list });
   }
 
-  // ---------------------------------------------------------------- run summary
-  showSummary(g, earned) {
-    if (this.g !== g) return;
-    const m = this.meta();
-    const rows = [];
-    rows.push(el('div', { class: 'summary-top' },
-      el('div', { class: g.won ? 'win' : 'lose' }, g.won ? 'You slew the dragon and escaped!' : `Slain by ${g.deathBy} on floor ${g.floor}.`),
-      el('div', { class: 'sub' }, `${CLASSES[g.cls].name} · level ${g.p.lvl} · floor ${g.floor}/${MAX_FLOOR} · ${g.turn} turns · $${g.p.gold}`)));
-    const kills = Object.entries(g.killsBy).sort((a, b) => b[1] - a[1]);
-    if (kills.length) {
-      const grid = el('div', { class: 'kills' });
-      for (const [type, n] of kills) {
-        const def = MONSTERS[type] || BOSSES[type];
-        grid.append(el('div', { class: 'kill', title: def ? def.name : type }, spriteIcon(baked(`m_${type}`), 36), el('span', {}, `×${n}`)));
-      }
-      rows.push(el('h3', {}, `${g.p.kills} kills`), grid);
-    }
-    if (g.best) {
-      const it = g.best.item;
-      rows.push(el('h3', {}, 'Best find'), el('div', { class: 'choice row' }, itemIcon(it, 40),
-        el('div', {}, el('b', { style: { color: rarityOf(it).color } }, itemName(it)), el('div', { class: 'sub' }, itemDesc(it)))));
-    }
-    const parts = [`floors ${g.floor * 4}`, `kills ${Math.floor(g.p.kills / 4)}`];
-    if (g.bossKills) parts.push(`bosses ${g.bossKills * 20}`);
-    if (g.won) parts.push('victory 60');
-    rows.push(el('div', { class: 'souls-earned' }, el('b', {}, `+${earned} souls`), el('div', { class: 'sub' }, `${parts.join(' · ')}  →  ${m.souls} souls to spend`)));
+  // ---------------------------------------------------------------- death
+  showDeath(g) {
+    if (this.g !== g || !g.over) return;
+    const by = g.deathBy, floor = g.floor, gold = g.p.gold;
+    g.respawn();
+    const lost = gold - g.p.gold;
+    this.ended = false;
+    this.drainEvents();
+    this.save();
+    this.refreshControls();
     this.openPanel({
-      title: g.won ? 'Victory!' : 'Run over',
-      body: el('div', { class: 'choices' }, ...rows),
+      title: 'Defeated',
+      body: el('div', { class: 'choices' },
+        el('div', { class: 'summary-top' }, el('div', { class: 'lose' }, `Struck down by ${by} on floor ${floor}.`)),
+        el('div', { class: 'story' }, el('p', {}, `Someone dragged you back up the well. You wake up in ${TOWN_NAME} with a headache and ${lost} gold fewer in your purse.`),
+          el('p', { class: 'sub' }, 'Your level, gear and quests are safe. Rest up and try again!'))),
       closable: false,
-      buttons: [{
-        label: 'Continue',
-        cls: 'good',
-        onClick: () => {
-          const msg = g.won ? 'You slew the dragon and escaped!' : `Slain by ${g.deathBy} on floor ${g.floor}.`;
-          this.host.finish(`${msg} +${earned} souls`, g.score(), { won: g.won });
-        },
-      }],
+      buttons: [{ label: 'Get up', cls: 'good' }],
     });
   }
 }
+
+installTownPanels(DungeonView, { spriteIcon, itemIcon });

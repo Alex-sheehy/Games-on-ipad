@@ -3,10 +3,14 @@
 // Rendering code reads state and drains `events` for animations.
 import { Rng } from '../../core/rng.js';
 import {
-  W, H, MAX_FLOOR, FOV_RADIUS, T, THEMES, themeFor, MONSTERS, BOSSES, WEAPONS, ARMORS, BOWS,
-  CONSUMABLES, CLASSES, ABILITIES, PERKS, PERK_IDS, SPELLS, SPELL_IDS, RARITIES, AFFIXES, STATS,
-  UNIQUES, UNIQUE_IDS, SLOTS, SLOT_OF, WAND_NAMES, SAVE_VERSION, BASE_BAG,
+  W, H, MAX_FLOOR, FOV_RADIUS, T, SOLID, THEMES, themeFor, MONSTERS, BOSSES, WEAPONS, ARMORS, BOWS,
+  CONSUMABLES, CLASSES, ABILITIES, PERKS, PERK_IDS, SPELLS, SPELL_IDS, RARITIES, RARITY_IDS, AFFIXES, STATS,
+  UNIQUES, UNIQUE_IDS, SLOTS, SLOT_OF, WAND_NAMES, SAVE_VERSION, BASE_BAG, STASH_SIZE, DEATH_GOLD_LOSS,
+  WAYSTONE_FLOORS, TOWN_NAME, TRAINING, REFORGE_COST,
 } from './data.js';
+import { buildTown, TOWN_SPAWN, WELL_POS, NPCS, shopItems } from './town.js';
+import { PETS, petStats, placePet, petTurn, hurtPet, petGainXp, activePet } from './pets.js';
+import { QITEMS, QUESTS, questsOnFloor, questsOnKill, questsOnPickup, questState, rollBounty } from './quests.js';
 
 export const idx = (x, y) => y * W + x;
 const inBounds = (x, y) => x >= 0 && y >= 0 && x < W && y < H;
@@ -16,11 +20,15 @@ export const BAG_SIZE = BASE_BAG;
 const article = (name) => `${/^[aeiou]/i.test(name) ? 'an' : 'a'} ${name}`;
 const cap = (s) => s[0].toUpperCase() + s.slice(1);
 const GEAR = new Set(['weapon', 'armor', 'bow', 'ring', 'amulet']);
+const BOSS_WAKE = {
+  warden: 'The Bone Warden turns its empty eyes on you!',
+  king: 'The Goblin King notices you!',
+  seren: 'Seren laughs: "The Elder sent you? She always did send others to do her work!"',
+  dragon: 'Vyrnax awakens!',
+};
 
-/** Souls earned by a finished run (pure, for tests and the run summary). */
-export function soulsFor({ floor, kills, bossKills = 0, won = false }) {
-  return floor * 4 + Math.floor(kills / 4) + 20 * bossKills + (won ? 60 : 0);
-}
+/** "the goblin" / "Vyrnax". */
+export const theName = (m) => (m.proper ? m.name : `the ${m.name}`);
 
 // ----------------------------------------------------------------- items
 export const isGear = (it) => !!it && GEAR.has(it.kind);
@@ -40,6 +48,7 @@ export function itemName(it) {
   if (it.kind === 'key') return 'Vault Key';
   if (it.kind === 'spellbook') return `Spellbook: ${SPELLS[it.spell].name}`;
   if (it.kind === 'wand') return WAND_NAMES[it.spell];
+  if (it.kind === 'quest') return QITEMS[it.q].name;
   return CONSUMABLES[it.kind].name;
 }
 
@@ -83,6 +92,7 @@ export function itemDesc(it) {
     const extra = it.unique ? ` ${UNIQUES[it.unique].power}` : '';
     return `${it.charges}/${it.max} charges of ${SPELLS[it.spell].name}, no mana needed.${extra}`;
   }
+  if (it.kind === 'quest') return `Quest item: ${QITEMS[it.q].desc}`;
   return CONSUMABLES[it.kind].desc;
 }
 
@@ -106,6 +116,8 @@ export function itemPrice(it, floor) {
     case 'mana': return 18 + f * 3;
     case 'fireball': case 'teleport': case 'mapping': return 30 + f * 3;
     case 'elixir': return 90 + f * 4;
+    case 'portal': return 25 + f * 2;
+    case 'quest': return 0;
     case 'arrows': return 2 * it.amount;
     case 'spellbook': return 70 + f * 5;
     case 'wand': return 60 + f * 4;
@@ -114,6 +126,12 @@ export function itemPrice(it, floor) {
       return 25 + Math.round((itemScore(it) - rank * 100) * 0.9) + rank * 45;
     }
   }
+}
+
+/** What a shop pays for an item. */
+export function sellPrice(it, floor) {
+  if (it.kind === 'quest') return 0;
+  return Math.max(1, Math.floor(itemPrice(it, floor) * 0.4));
 }
 
 function weaponByName(name) {
@@ -144,12 +162,18 @@ export function makeUnique(id) {
 
 // ------------------------------------------------------------------ game
 export class Dungeon {
-  /**
-   * opts: { kit, upgrades: {vitality, pockets, fortune, wisdom, quiver, lore} }
-   */
-  static newRun(cls, seed, opts = {}) {
+  /** A new hero standing in town. opts: { trained: {id: level}, gold } */
+  static newHero(cls, seed, opts = {}) {
     const g = new Dungeon();
     g.init(cls, seed, opts);
+    return g;
+  }
+
+  /** A new hero sent straight down to floor 1 (handy for tests and bots). */
+  static newRun(cls, seed, opts = {}) {
+    const g = Dungeon.newHero(cls, seed, opts);
+    g.enterDungeon(1);
+    g.drainEvents();
     return g;
   }
 
@@ -161,6 +185,8 @@ export class Dungeon {
     delete g.rngS;
     g.events = [];
     g.updateFov();
+    // closed the game while lying dead: wake up in town
+    if (g.over) g.respawn();
     return g;
   }
 
@@ -171,17 +197,19 @@ export class Dungeon {
 
   init(cls, seed = (Math.random() * 4294967296) >>> 0, opts = {}) {
     const c = CLASSES[cls];
-    const up = opts.upgrades || {};
     this.version = SAVE_VERSION;
     this.rng = new Rng(seed);
     this.seed = seed;
     this.cls = cls;
-    this.kit = opts.kit || null;
-    this.floor = 1;
+    this.zone = 'town';
+    this.floor = 0;
+    this.deepest = 0;
+    this.waystones = [];
     this.turn = 0;
     this.over = false;
     this.won = false;
     this.deathBy = '';
+    this.deaths = 0;
     this.uid = 1;
     this.log = [];
     this.events = [];
@@ -190,42 +218,345 @@ export class Dungeon {
     this.killsBy = {};
     this.best = null;
     this.bookSeen = false;
-    const mp = c.mp + 2 * (up.wisdom || 0);
+    // town life
+    this.quests = {};
+    this.flags = {};
+    this.trained = {};
+    this.stash = [];
+    this.shops = {};
+    this.petData = {};
+    this.activePet = null;
+    this.pet = null;
+    this.bounty = null;
+    this.bountiesDone = 0;
     this.p = {
-      x: 0, y: 0, hp: c.hp + 3 * (up.vitality || 0), maxhp: c.hp + 3 * (up.vitality || 0), lvl: 1, xp: 0,
+      x: 0, y: 0, hp: c.hp, maxhp: c.hp, lvl: 1, xp: 0,
       baseAtk: c.atk, baseDef: c.def, crit: c.crit, dodge: c.dodge,
-      gold: 0, kills: 0, keys: 0,
-      mp, maxmp: mp, mpEvery: c.mpEvery, mpT: 0, spells: c.spells.slice(), surge: false,
+      gold: 30 + (opts.gold || 0), kills: 0, keys: 0,
+      mp: c.mp, maxmp: c.mp, mpEvery: c.mpEvery, mpT: 0, spells: c.spells.slice(), surge: false,
       weapon: weaponByName(c.weapon),
       armor: c.armor ? armorByName(c.armor) : null,
       ranged: c.bow ? bowByName(c.bow) : null,
       ring: null, amulet: null,
-      arrows: (c.arrows || 0) + 10 * (up.quiver || 0),
-      bag: [{ kind: 'potion' }],
+      arrows: c.arrows || 0,
+      bag: [{ kind: 'potion' }, { kind: 'potion' }, { kind: 'portal' }],
       cd: 0, empowered: false, perks: {},
-      potMul: 1, regenEvery: 10, goldMul: 1 + 0.1 * (up.fortune || 0), killHeal: 0, cdBonus: 0,
-      bagBonus: up.pockets || 0, spellBonus: 0, bowBonus: 0, rangeBonus: 0,
+      potMul: 1, regenEvery: 10, goldMul: 1, killHeal: 0, cdBonus: 0,
+      bagBonus: 0, spellBonus: 0, bowBonus: 0, rangeBonus: 0,
       freeBlink: false, aegisUsed: false,
     };
-    const p = this.p;
-    if (cls === 'mage') p.bag.push({ kind: 'mana' });
-    if (up.lore) p.bag.push({ kind: 'mapping' });
-    if (this.kit === 'explorer') p.bag.push({ kind: 'potion' }, { kind: 'potion' }, { kind: 'mapping' });
-    if (this.kit === 'archer') {
-      if (!p.ranged) p.ranged = bowByName('Shortbow');
-      p.arrows += 20;
-    }
-    if (this.kit === 'scholar') {
-      const unknown = SPELL_IDS.filter((s) => !p.spells.includes(s));
-      p.bag.push({ kind: 'spellbook', spell: this.rng.pick(unknown) });
-      p.maxmp += 4;
-      p.mp += 4;
-      this.bookSeen = true;
+    if (cls === 'mage') this.p.bag.push({ kind: 'mana' });
+    for (const [id, lvl] of Object.entries(opts.trained || {})) {
+      for (let k = 0; k < lvl && k < (TRAINING[id] ? TRAINING[id].cost.length : 0); k++) this.applyTraining(id);
     }
     this.perkChoices = null;
     this.pendingPerks = 0;
+    this.bounty = rollBounty(this);
+    this.restock();
+    this.buildTown();
+    this.say(`Welcome to ${TOWN_NAME}, ${c.name}. Elder Maren is waiting for you by the hall.`, '#ebcb8b');
+  }
+
+  // ---------------------------------------------------------------- zones
+  get inTown() {
+    return this.zone === 'town';
+  }
+
+  /** Run `fn` with this.floor temporarily set (gear and prices scale with the floor). */
+  atFloor(f, fn) {
+    const old = this.floor;
+    this.floor = f;
+    try {
+      return fn();
+    } finally {
+      this.floor = old;
+    }
+  }
+
+  buildTown() {
+    const town = buildTown();
+    this.zone = 'town';
+    this.floor = 0;
+    this.tiles = town.tiles;
+    this.npcs = town.npcs;
+    this.explored = new Array(W * H).fill(1);
+    this.monsters = [];
+    this.items = [];
+    this.traps = [];
+    this.merchant = null;
+    this.stairs = null;
+    this.p.x = TOWN_SPAWN.x;
+    this.p.y = TOWN_SPAWN.y;
+    this.p.aegisUsed = false;
+    placePet(this);
+    this.updateFov();
+  }
+
+  /** Go down the well to floor `f` (1 or a waystone floor). */
+  enterDungeon(f = 1) {
+    if (f !== 1 && !this.waystones.includes(f)) f = 1;
+    this.zone = 'dungeon';
+    this.npcs = [];
+    this.floor = f;
+    this.deepest = Math.max(this.deepest, f);
     this.buildLevel();
-    this.say(`Welcome, ${c.name}. Find the stairs on each floor. A dragon waits on floor ${MAX_FLOOR}.`, '#ebcb8b');
+    this.say(`You climb down into the dungeon: floor ${f} (${this.theme().name}).`, '#ebcb8b');
+    this.floorNotes();
+    this.emit({ t: 'enter' });
+  }
+
+  /** Back to town: full health and mana, the pet recovers, the shops restock. */
+  returnToTown(reason = 'portal') {
+    const p = this.p;
+    if (reason === 'death') {
+      const lost = Math.floor(p.gold * DEATH_GOLD_LOSS);
+      p.gold -= lost;
+      this.deaths++;
+      this.say(`You wake up in ${TOWN_NAME}, battered but alive. You lost ${lost} gold.`, '#ff9e64');
+    } else {
+      this.say(reason === 'waystone' ? `The waystone carries you home to ${TOWN_NAME}.` : `The portal carries you home to ${TOWN_NAME}.`, '#ffe08a');
+    }
+    p.hp = p.maxhp;
+    p.mp = p.maxmp;
+    p.cd = 0;
+    p.empowered = false;
+    p.surge = false;
+    p.keys = 0;
+    if (this.pet) {
+      this.pet.ko = false;
+      this.pet.hp = petStats(this, this.pet.id).maxhp;
+    }
+    for (const it of p.bag) if (it.unique === 'storms') it.charges = it.max;
+    if (!this.bounty) this.bounty = rollBounty(this);
+    this.restock();
+    this.buildTown();
+    this.emit({ t: 'town', reason });
+  }
+
+  /** Called when the hero has fallen (this.over): back to town, minus some gold. */
+  respawn() {
+    if (!this.over) return false;
+    this.over = false;
+    this.returnToTown('death');
+    return true;
+  }
+
+  /** Floors you can start from at the well. */
+  wellFloors() {
+    return [1, ...this.waystones.slice().sort((a, b) => a - b)];
+  }
+
+  floorNotes() {
+    if (this.floor === 3 && this.monsters.some((m) => m.type === 'warden')) this.say('Bones rattle somewhere in the dark: the Bone Warden stands guard here.', '#ffd54f');
+    if (this.floor === 5) this.say('You hear the Goblin King holding court nearby...', '#ffd54f');
+    if (this.floor === 8 && this.monsters.some((m) => m.type === 'seren')) this.say('The smell of smoke and incense... Seren is here.', '#ff7043');
+    if (this.tiles.includes(T.LOCKED)) this.say('Somewhere on this floor lies a locked vault.', '#ffd54f');
+    if (this.tiles.includes(T.WAYSTONE)) this.say('A waystone hums nearby. Step on it to return to town.', '#ffe08a');
+    if (this.floor === MAX_FLOOR) this.say('The air is scorching. Vyrnax is near!', '#ff5555');
+  }
+
+  /** Item to the bag, or to the stash if the bag is full. Returns a line for reward lists. */
+  giveItem(it) {
+    if (this.p.bag.length < this.bagSize()) {
+      this.p.bag.push(it);
+      this.noteItem(it);
+      return itemName(it);
+    }
+    this.stash.push(it);
+    return `${itemName(it)} (bag full: sent to your chest)`;
+  }
+
+  // ---------------------------------------------------------------- town: people and services
+  npcAt(x, y) {
+    if (!this.npcs) return null;
+    for (const n of this.npcs) if (n.x === x && n.y === y) return n;
+    return null;
+  }
+
+  /** Fresh stock in every shop (on each return to town). */
+  restock() {
+    const f = Math.max(1, this.deepest);
+    this.atFloor(f, () => {
+      for (const n of Object.values(NPCS)) {
+        if (!n.shop) continue;
+        this.shops[n.shop] = shopItems(n.shop, this).map((item) => ({ item, price: this.priceIn(n.shop, item) }));
+      }
+    });
+  }
+
+  /** Buying price in a shop (Lila's discount included). */
+  priceIn(shop, it) {
+    const base = itemPrice(it, Math.max(1, this.deepest));
+    return shop === 'herbs' && this.flags.herbDiscount ? Math.round(base * 0.8) : base;
+  }
+
+  buyFrom(shop, i) {
+    const s = this.shops[shop] && this.shops[shop][i];
+    if (!s || s.sold) return false;
+    if (this.p.gold < s.price) {
+      this.say('You cannot afford that.');
+      return false;
+    }
+    const arrows = s.item.kind === 'arrows';
+    if (!arrows && this.p.bag.length >= this.bagSize()) {
+      this.say('Your bag is full.');
+      return false;
+    }
+    this.p.gold -= s.price;
+    if (arrows) this.p.arrows += s.item.amount;
+    else this.p.bag.push(s.item);
+    s.sold = true;
+    this.noteItem(s.item);
+    this.say(`You buy the ${itemName(s.item)} for ${s.price} gold.`, '#ffd54f');
+    this.emit({ t: 'buy' });
+    return true;
+  }
+
+  sellValue(it) {
+    return sellPrice(it, Math.max(1, this.deepest));
+  }
+
+  /** Sell bag item i. */
+  sell(i) {
+    const it = this.p.bag[i];
+    if (!it || it.kind === 'quest') return false;
+    const v = this.sellValue(it);
+    this.p.bag.splice(i, 1);
+    this.p.gold += v;
+    this.say(`You sell the ${itemName(it)} for ${v} gold.`, '#ffd54f');
+    this.emit({ t: 'gold', n: v, x: this.p.x, y: this.p.y });
+    return true;
+  }
+
+  /** Bag item i into the chest. */
+  stashPut(i) {
+    const it = this.p.bag[i];
+    if (!it) return false;
+    if (this.stash.length >= STASH_SIZE) {
+      this.say('Your chest is full.');
+      return false;
+    }
+    this.p.bag.splice(i, 1);
+    this.stash.push(it);
+    return true;
+  }
+
+  /** Chest item i into the bag. */
+  stashTake(i) {
+    const it = this.stash[i];
+    if (!it) return false;
+    if (this.p.bag.length >= this.bagSize()) {
+      this.say('Your bag is full.');
+      return false;
+    }
+    this.stash.splice(i, 1);
+    this.p.bag.push(it);
+    return true;
+  }
+
+  trainCost(id) {
+    const lvl = this.trained[id] || 0;
+    const t = TRAINING[id];
+    return lvl < t.cost.length ? t.cost[lvl] : null;
+  }
+
+  /** Pay Captain Hale for a level of training. */
+  train(id) {
+    const cost = this.trainCost(id);
+    if (cost === null) return false;
+    if (this.p.gold < cost) {
+      this.say('You cannot afford that training.');
+      return false;
+    }
+    this.p.gold -= cost;
+    this.applyTraining(id);
+    this.say(`Training complete: ${TRAINING[id].name} (${TRAINING[id].desc}).`, '#81c784');
+    this.emit({ t: 'levelup', quiet: true });
+    return true;
+  }
+
+  applyTraining(id) {
+    const p = this.p;
+    this.trained[id] = (this.trained[id] || 0) + 1;
+    switch (id) {
+      case 'vitality': p.maxhp += 4; p.hp += 4; break;
+      case 'wisdom': p.maxmp += 2; p.mp += 2; break;
+      case 'pockets': p.bagBonus += 1; break;
+      case 'fortune': p.goldMul += 0.1; break;
+      case 'weapons': p.baseAtk += 1; break;
+      case 'guard': p.baseDef += 1; break;
+      default: break;
+    }
+  }
+
+  /** Price to reforge an equipped weapon/armour (slot), 0 if free, null if it can't be. */
+  reforgeCost(slot) {
+    const it = this.p[slot];
+    if (!it || !(slot === 'weapon' || slot === 'armor') || it.unique || !(it.rarity in REFORGE_COST)) return null;
+    return this.flags.freeReforge ? 0 : REFORGE_COST[it.rarity];
+  }
+
+  /** Bram raises the item one rarity: +1 base stat and one more affix. */
+  reforge(slot) {
+    const cost = this.reforgeCost(slot);
+    if (cost === null) return false;
+    if (this.p.gold < cost) {
+      this.say('You cannot afford the reforge.');
+      return false;
+    }
+    const it = this.p[slot];
+    this.p.gold -= cost;
+    if (cost === 0) this.flags.freeReforge = false;
+    this.applyMods(it, -1);
+    const next = RARITY_IDS[RARITY_IDS.indexOf(it.rarity) + 1];
+    it.rarity = next;
+    if (it.kind === 'weapon') it.atk += 1;
+    else it.def += 1;
+    const pool = Object.keys(AFFIXES).filter((a) => AFFIXES[a].slots.includes(it.kind) && !it.affixes.includes(a));
+    if (pool.length) {
+      const a = this.rng.pick(pool);
+      it.affixes.push(a);
+      const st = AFFIXES[a].stat;
+      it.mods[st] = (it.mods[st] || 0) + this.atFloor(Math.max(1, this.deepest), () => AFFIXES[a].roll(this.floor, this.rng));
+    }
+    this.applyMods(it, 1);
+    this.say(`Bram reforges your ${it.base}: it is now ${RARITIES[next].name.toLowerCase()}!`, RARITIES[next].color);
+    this.emit({ t: 'equip' });
+    return true;
+  }
+
+  // ---------------------------------------------------------------- pets
+  petMax() {
+    return this.pet ? petStats(this, this.pet.id).maxhp : 0;
+  }
+
+  addPet(id) {
+    if (!this.petData[id]) this.petData[id] = { lvl: 1, xp: 0 };
+    if (!this.activePet) this.setPet(id);
+  }
+
+  /** Choose the companion (null = none). */
+  setPet(id) {
+    if (id && !this.petData[id]) return false;
+    this.activePet = id;
+    this.pet = null;
+    placePet(this);
+    if (id) this.say(`${PETS[id].name} the ${PETS[id].kind.toLowerCase()} is with you now.`, '#ffd54f');
+    return true;
+  }
+
+  /** Buy the fire salamander at the kennel (after chapter 3). */
+  buyPet(id) {
+    const b = PETS[id];
+    if (!b.cost || this.petData[id] || !this.flags.stable) return false;
+    if (this.p.gold < b.cost) {
+      this.say('You cannot afford that.');
+      return false;
+    }
+    this.p.gold -= b.cost;
+    this.addPet(id);
+    this.say(`You buy ${b.name} the ${b.kind.toLowerCase()}!`, '#ffd54f');
+    return true;
   }
 
   // ---------------------------------------------------------------- stats
@@ -270,7 +601,8 @@ export class Dungeon {
   }
 
   goldMul() {
-    return this.p.goldMul + this.stat('gold') / 100;
+    const pet = activePet(this);
+    return this.p.goldMul + this.stat('gold') / 100 + (pet && PETS[pet.id].gold ? PETS[pet.id].gold : 0);
   }
 
   spellPower() {
@@ -298,16 +630,14 @@ export class Dungeon {
     return 10 * l + 4 * l * l;
   }
 
+  /** Hub high score: depth, level, story and deeds. */
   score() {
-    return this.floor * 100 + this.p.gold + this.p.kills * 5 + (this.won ? 1000 : 0);
-  }
-
-  souls() {
-    return soulsFor({ floor: this.floor, kills: this.p.kills, bossKills: this.bossKills, won: this.won });
+    const done = Object.values(this.quests).filter((q) => q.state === 'done').length;
+    return this.deepest * 100 + this.p.lvl * 50 + this.p.kills * 5 + done * 150 + (this.bountiesDone || 0) * 40 + (this.won ? 1000 : 0);
   }
 
   theme() {
-    return THEMES[themeFor(this.floor)];
+    return THEMES[themeFor(Math.max(1, this.floor))];
   }
 
   // ---------------------------------------------------------------- helpers
@@ -332,7 +662,13 @@ export class Dungeon {
 
   blocksSight(x, y) {
     const t = this.tile(x, y);
-    return t === T.WALL || t === T.DOOR || t === T.LOCKED;
+    return t === T.WALL || t === T.DOOR || t === T.LOCKED || t === T.HOUSE || t === T.ROOF || t === T.TREE || t === T.HDOOR;
+  }
+
+  /** Ground a creature can stand on (ignores who is standing there). */
+  walkable(x, y) {
+    const t = this.tile(x, y);
+    return inBounds(x, y) && !SOLID.has(t) && t !== T.LOCKED;
   }
 
   monsterAt(x, y) {
@@ -513,15 +849,14 @@ export class Dungeon {
       return null;
     };
 
-    // merchant
-    let shopRoom = -1;
-    if (this.floor % 3 === 0 && this.floor < MAX_FLOOR) {
-      const cands = rooms.map((_, i) => i).filter((i) => i !== startRoom && i !== stairsRoom && i !== vault && dist[idx(rooms[i].cx, rooms[i].cy)] >= 0);
-      if (cands.length) {
-        shopRoom = r.pick(cands);
-        const rm = rooms[shopRoom];
-        this.merchant = { x: rm.cx, y: rm.cy, stock: this.makeStock() };
-        occupied.add(idx(rm.cx, rm.cy));
+    // the shops are in town now; a waystone home on some floors
+    const shopRoom = -1;
+    this.waystone = null;
+    if (WAYSTONE_FLOORS.includes(this.floor)) {
+      const ws = freeIn(rooms[startRoom]);
+      if (ws) {
+        tiles[idx(ws[0], ws[1])] = T.WAYSTONE;
+        this.waystone = { x: ws[0], y: ws[1] };
       }
     }
 
@@ -574,12 +909,13 @@ export class Dungeon {
       }
     }
 
-    // bosses
-    if (this.floor === 5) {
+    // bosses guard the stairs: the Warden (3), the Goblin King (5), Seren (8, until defeated)
+    const bossHere = Object.keys(BOSSES).find((b) => BOSSES[b].floor === this.floor && b !== 'dragon');
+    if (bossHere && !(bossHere === 'seren' && this.flags.serenSlain)) {
       const rm = rooms[stairsRoom];
       const p = freeIn(rm) || [rm.cx + 1, rm.cy];
       this.monsters = this.monsters.filter((m) => roomOf[idx(m.x, m.y)] !== stairsRoom);
-      this.monsters.push(this.makeMonster('king', p[0], p[1]));
+      this.monsters.push(this.makeMonster(bossHere, p[0], p[1]));
     }
     if (last) {
       const rm = rooms[stairsRoom];
@@ -587,6 +923,14 @@ export class Dungeon {
       this.monsters.push(this.makeMonster('dragon', rm.cx, rm.cy));
       occupied.add(idx(rm.cx, rm.cy));
     }
+
+    // things the townsfolk asked you to find
+    questsOnFloor(this, {
+      rooms,
+      vault,
+      freeIn,
+      okRoom: (i) => i !== startRoom && i !== vault && dist[idx(rooms[i].cx, rooms[i].cy)] >= 0,
+    });
 
     // traps, never in the start room
     const nTraps = r.int(1, 2 + Math.floor(this.floor / 3));
@@ -598,6 +942,7 @@ export class Dungeon {
       k++;
     }
 
+    placePet(this);
     this.updateFov();
   }
 
@@ -739,6 +1084,24 @@ export class Dungeon {
   updateFov() {
     const R = this.fovRadius(), { x: px, y: py } = this.p;
     const seen = new Set();
+    if (this.inTown) {
+      for (let i = 0; i < W * H; i++) seen.add(i);
+      this.seen = seen;
+      return;
+    }
+    // a hawk companion spots what is around her
+    const pet = activePet(this);
+    if (pet && PETS[pet.id].sight) {
+      const r = PETS[pet.id].sight;
+      for (let y = Math.max(0, pet.y - r); y <= Math.min(H - 1, pet.y + r); y++) {
+        for (let x = Math.max(0, pet.x - r); x <= Math.min(W - 1, pet.x + r); x++) {
+          if ((x - pet.x) ** 2 + (y - pet.y) ** 2 <= r * r + 1 && this.los(pet.x, pet.y, x, y)) {
+            seen.add(idx(x, y));
+            this.explored[idx(x, y)] = 1;
+          }
+        }
+      }
+    }
     for (let y = Math.max(0, py - R); y <= Math.min(H - 1, py + R); y++) {
       for (let x = Math.max(0, px - R); x <= Math.min(W - 1, px + R); x++) {
         if ((x - px) ** 2 + (y - py) ** 2 <= R * R + 1 && this.los(px, py, x, y)) {
@@ -775,8 +1138,17 @@ export class Dungeon {
       this.emit({ t: 'shop' });
       return false;
     }
+    const npc = this.npcAt(nx, ny);
+    if (npc) {
+      this.emit({ t: 'npc', id: npc.id });
+      return false;
+    }
     const t = this.tile(nx, ny), i = idx(nx, ny);
-    if (t === T.WALL) return false;
+    if (t === T.WELL) {
+      this.emit({ t: 'well' });
+      return false;
+    }
+    if (SOLID.has(t)) return false;
     if (t === T.DOOR) {
       this.tiles[i] = T.OPEN;
       this.emit({ t: 'door', x: nx, y: ny });
@@ -796,10 +1168,27 @@ export class Dungeon {
       this.emit({ t: 'bump' });
       return false;
     }
+    const pet = activePet(this);
+    if (pet && pet.x === nx && pet.y === ny) {
+      // trade places with the pet
+      pet.x = p.x;
+      pet.y = p.y;
+    }
     p.x = nx;
     p.y = ny;
     this.emit({ t: 'step' });
+    if (this.inTown) {
+      this.endTurn();
+      return true;
+    }
     this.pickup();
+    if (t === T.WAYSTONE) {
+      if (!this.waystones.includes(this.floor)) {
+        this.waystones.push(this.floor);
+        this.say(`The waystone glows at your touch. From now on the well can take you straight to floor ${this.floor}.`, '#ffe08a');
+      }
+      this.emit({ t: 'waystone' });
+    }
     if (t === T.LAVA) {
       const dmg = 3 + Math.floor(this.floor / 2);
       this.say(`The lava burns you for ${dmg}!`, '#ff7043');
@@ -998,13 +1387,31 @@ export class Dungeon {
       this.endTurn();
       return true;
     }
+    if (it.kind === 'portal') {
+      if (this.inTown) {
+        this.say(`You are already in ${TOWN_NAME}.`);
+        return false;
+      }
+      p.bag.splice(i, 1);
+      this.say('You read the scroll. A shimmering portal opens...', '#ffe08a');
+      this.returnToTown('portal');
+      return true;
+    }
     if (it.kind === 'teleport') {
+      if (this.inTown) {
+        this.say('Save it for the dungeon.');
+        return false;
+      }
       p.bag.splice(i, 1);
       this.teleportPlayer();
       this.endTurn();
       return true;
     }
     if (it.kind === 'mapping') {
+      if (this.inTown) {
+        this.say('You know this town by heart already.');
+        return false;
+      }
       p.bag.splice(i, 1);
       this.explored.fill(1);
       this.say('The layout of the floor is revealed.', '#4dd0e1');
@@ -1027,6 +1434,10 @@ export class Dungeon {
   dropItem(i) {
     const p = this.p, it = p.bag[i];
     if (!it) return false;
+    if (this.inTown) {
+      this.say('Sell it at a shop or keep it in your chest instead.');
+      return false;
+    }
     if (this.itemAt(p.x, p.y) || (this.stairs && p.x === this.stairs.x && p.y === this.stairs.y)) {
       this.say('There is no room to drop that here.');
       return false;
@@ -1250,11 +1661,13 @@ export class Dungeon {
   canBlinkTo(x, y) {
     const p = this.p;
     const t = this.tile(x, y);
-    if (t !== T.FLOOR && t !== T.OPEN) return false;
+    if (t !== T.FLOOR && t !== T.OPEN && t !== T.WAYSTONE) return false;
     if (!this.isVisible(x, y) || (x === p.x && y === p.y)) return false;
     if (Math.hypot(x - p.x, y - p.y) > SPELLS.blink.range + 0.5) return false;
     if (this.monsterAt(x, y) || this.isMerchant(x, y)) return false;
     if (this.stairs && x === this.stairs.x && y === this.stairs.y) return false;
+    const pet = activePet(this);
+    if (pet && pet.x === x && pet.y === y) return false;
     const tr = this.trapAt(x, y);
     return !(tr && tr.known);
   }
@@ -1437,7 +1850,7 @@ export class Dungeon {
     this.killsBy[m.type] = (this.killsBy[m.type] || 0) + 1;
     if (m.boss) this.bossKills++;
     this.emit({ t: 'kill', uid: m.uid, type: m.type, x: m.x, y: m.y, color: m.color, boss: m.boss });
-    this.say(`You slay the ${m.name}! (+${m.xp} xp)`, '#81c784');
+    this.say(`You slay ${theName(m)}! (+${m.xp} xp)`, '#81c784');
     if (this.rng.chance(m.boss ? 1 : 0.3)) {
       const g = Math.round((this.rng.int(2, 6) + this.floor) * (m.boss ? 8 : 1) * this.goldMul());
       p.gold += g;
@@ -1455,7 +1868,7 @@ export class Dungeon {
       // bosses always drop a legendary (if any are left) plus good gear
       const u = this.rollUnique();
       const drops = [u || this.makeGear(this.rng.pick(['weapon', 'bow']), { tierBoost: 2, rarity: 'epic' }), this.makeGear(this.rng.pick(['armor', 'ring', 'amulet']), { tierBoost: 2, rarityBoost: 1.5 })];
-      if (u) this.say(`The ${m.name} drops something legendary: ${itemName(u)}!`, '#ff9e45');
+      if (u) this.say(`${cap(theName(m))} drops something legendary: ${itemName(u)}!`, '#ff9e45');
       const spots = [[m.x, m.y], ...D8.map(([dx, dy]) => [m.x + dx, m.y + dy])];
       for (const it of drops) {
         const s = spots.find(([x, y]) => this.tile(x, y) === T.FLOOR && !this.itemAt(x, y) && !(x === p.x && y === p.y));
@@ -1467,13 +1880,23 @@ export class Dungeon {
       this.items.push({ x: m.x, y: m.y, item: { kind: 'arrows', amount: this.rng.int(3, 6) } });
     }
     this.gainXp(m.xp);
+    petGainXp(this, m.xp);
+    questsOnKill(this, m);
     if (m.type === 'dragon') {
+      const first = !this.won;
       this.won = true;
-      this.over = true;
-      this.say('The dragon falls! You claim its hoard and escape the dungeon!', '#ffd54f');
-      this.emit({ t: 'win' });
+      this.say(first ? 'Vyrnax falls! The ground stops shaking at last.' : 'Vyrnax falls again. Will this dragon never stay dead?', '#ffd54f');
+      // a way home: the dragon's lair has no stairs
+      if (this.tile(m.x, m.y) === T.FLOOR || this.tile(m.x, m.y) === T.OPEN) {
+        this.tiles[idx(m.x, m.y)] = T.WAYSTONE;
+        this.waystone = { x: m.x, y: m.y };
+        this.say('A waystone rises where the dragon fell.', '#ffe08a');
+      }
+      this.emit({ t: 'win', first });
     } else if (m.type === 'king') {
       this.say('The Goblin King is dead! His court scatters.', '#ffd54f');
+    } else if (m.type === 'seren') {
+      this.flags.serenSlain = true;
     }
   }
 
@@ -1500,7 +1923,7 @@ export class Dungeon {
       p.hp = 0;
       this.over = true;
       this.deathBy = by;
-      this.say(`You were slain by ${by} on floor ${this.floor}.`, '#ff5555');
+      this.say(`You were struck down by ${by} on floor ${this.floor}.`, '#ff5555');
       this.emit({ t: 'death' });
     }
   }
@@ -1531,6 +1954,7 @@ export class Dungeon {
     for (let k = 0; k < 400; k++) {
       const x = this.rng.int(1, W - 2), y = this.rng.int(1, H - 2);
       if (this.tile(x, y) !== T.FLOOR || this.monsterAt(x, y) || this.itemAt(x, y) || this.trapAt(x, y) || this.isMerchant(x, y)) continue;
+      if (this.pet && this.pet.x === x && this.pet.y === y) continue;
       if (this.stairs && x === this.stairs.x && y === this.stairs.y) continue;
       if (k < 300 && this.monsters.some((m) => Math.abs(m.x - x) + Math.abs(m.y - y) < 6)) continue;
       p.x = x;
@@ -1547,13 +1971,11 @@ export class Dungeon {
     p.hp = Math.min(p.maxhp, p.hp + Math.floor(p.maxhp / 4));
     p.aegisUsed = false;
     for (const it of p.bag) if (it.unique === 'storms') it.charges = it.max;
+    this.deepest = Math.max(this.deepest, this.floor);
     this.buildLevel();
     const th = this.theme();
     this.say(`You descend to floor ${this.floor} (${th.name}).`, '#ebcb8b');
-    if (this.floor === 5) this.say('You hear the Goblin King holding court nearby...', '#ffd54f');
-    if (this.merchant) this.say('A merchant has set up shop on this floor.', '#ffd54f');
-    if (this.tiles.includes(T.LOCKED)) this.say('Somewhere on this floor lies a locked vault.', '#ffd54f');
-    if (this.floor === MAX_FLOOR) this.say('The air is scorching. The dragon is near!', '#ff5555');
+    this.floorNotes();
     this.emit({ t: 'descend' });
   }
 
@@ -1572,6 +1994,10 @@ export class Dungeon {
       p.keys++;
       this.items.splice(this.items.indexOf(o), 1);
       this.say('You found the vault key!', '#ffd54f');
+      this.emit({ t: 'pickup' });
+    } else if (it.kind === 'quest') {
+      this.items.splice(this.items.indexOf(o), 1);
+      questsOnPickup(this, it);
       this.emit({ t: 'pickup' });
     } else if (it.kind === 'arrows') {
       p.arrows += it.amount;
@@ -1596,6 +2022,10 @@ export class Dungeon {
     if (this.over) return;
     const p = this.p;
     this.turn++;
+    if (this.inTown) {
+      if (activePet(this)) petTurn(this, this.playerDistMap());
+      return;
+    }
     if (p.cd > 0) p.cd--;
     if (this.turn % this.regenEvery() === 0 && p.hp < p.maxhp) p.hp++;
     if (p.mp < p.maxmp && ++p.mpT >= this.manaEvery()) {
@@ -1603,17 +2033,22 @@ export class Dungeon {
       p.mp++;
     }
     this.updateFov();
-    this.monstersAct();
+    const dist = this.playerDistMap();
+    if (activePet(this)) {
+      petTurn(this, dist);
+      this.updateFov();
+    }
+    this.monstersAct(dist);
     if (!this.over) this.updateFov();
   }
 
   /** Distance from the player over tiles monsters can walk (lava excluded). */
   playerDistMap() {
-    return bfs(this.tiles, this.p.x, this.p.y, (t) => t === T.FLOOR || t === T.OPEN || t === T.DOOR);
+    if (this.inTown) return bfs(this.tiles, this.p.x, this.p.y, (t) => !SOLID.has(t));
+    return bfs(this.tiles, this.p.x, this.p.y, (t) => t === T.FLOOR || t === T.OPEN || t === T.DOOR || t === T.WAYSTONE);
   }
 
-  monstersAct() {
-    const dist = this.playerDistMap();
+  monstersAct(dist = this.playerDistMap()) {
     for (const m of this.monsters.slice()) {
       if (this.over) return;
       if (!this.monsters.includes(m)) continue;
@@ -1632,8 +2067,10 @@ export class Dungeon {
 
   canEnter(m, x, y) {
     const t = this.tile(x, y);
-    if (!(t === T.FLOOR || t === T.OPEN || t === T.DOOR || (t === T.LAVA && m.fire))) return false;
+    if (!(t === T.FLOOR || t === T.OPEN || t === T.DOOR || t === T.WAYSTONE || (t === T.LAVA && m.fire))) return false;
     if (x === this.p.x && y === this.p.y) return false;
+    const pet = activePet(this);
+    if (pet && pet.x === x && pet.y === y) return false;
     if (this.isMerchant(x, y)) return false;
     return !this.monsterAt(x, y);
   }
@@ -1659,7 +2096,7 @@ export class Dungeon {
       if (vis && md <= (rogue ? 2 : 5) && this.rng.chance(rogue ? 0.4 : 0.7)) {
         m.awake = true;
         this.emit({ t: 'wake', uid: m.uid });
-        if (m.boss) this.say(m.type === 'dragon' ? 'The Dragon awakens!' : 'The Goblin King notices you!', '#ff5555');
+        if (m.boss) this.say(BOSS_WAKE[m.type] || `${cap(theName(m))} notices you!`, '#ff5555');
       }
       return;
     }
@@ -1712,25 +2149,23 @@ export class Dungeon {
         }
         break;
       case 'summoner':
-        m.cd--;
-        if (m.cd <= 0 && vis) {
-          m.cd = 7;
-          let n = 0;
-          for (const [dx, dy] of this.rng.shuffle(D4.slice())) {
-            if (n >= 2) break;
-            if (this.canEnter(m, m.x + dx, m.y + dy) && this.tile(m.x + dx, m.y + dy) !== T.DOOR) {
-              const g = this.makeMonster('goblin', m.x + dx, m.y + dy);
-              g.awake = true;
-              g.xp = 2;
-              this.monsters.push(g);
-              this.emit({ t: 'summon', x: g.x, y: g.y });
-              n++;
-            }
-          }
-          if (n) {
-            this.say('The Goblin King calls for his guards!', '#ffd54f');
-            return;
-          }
+        if (this.summon(m, ['goblin'], 7, 'The Goblin King calls for his guards!')) return;
+        break;
+      case 'warden':
+        if (this.summon(m, ['rat', 'bat'], 8, 'The Bone Warden rattles: vermin pour out of the walls!')) return;
+        if (md === 1 && this.rng.chance(0.4)) {
+          m.charge = true;
+          this.say('The Bone Warden lifts its great axe! (step away)', '#ff9e64');
+          this.emit({ t: 'charge', uid: m.uid });
+          return;
+        }
+        break;
+      case 'seren':
+        if (this.summon(m, ['imp'], 9, 'Seren chants: imps crawl out of the flames!')) return;
+        if (vis && md <= m.range && this.los(m.x, m.y, p.x, p.y)) {
+          if (md === 1 && this.rng.chance(0.5) && this.stepAway(m, dist)) return;
+          this.monsterShoot(m);
+          return;
         }
         break;
       case 'dragon':
@@ -1749,6 +2184,27 @@ export class Dungeon {
     this.chase(m, dist);
   }
 
+  /** Bosses calling for help every `every` turns. Returns true if it used the turn. */
+  summon(m, types, every, msg) {
+    m.cd--;
+    if (m.cd > 0 || !this.isVisible(m.x, m.y)) return false;
+    m.cd = every;
+    let n = 0;
+    for (const [dx, dy] of this.rng.shuffle(D4.slice())) {
+      if (n >= 2) break;
+      if (this.canEnter(m, m.x + dx, m.y + dy) && this.tile(m.x + dx, m.y + dy) !== T.DOOR) {
+        const g = this.makeMonster(this.rng.pick(types), m.x + dx, m.y + dy);
+        g.awake = true;
+        g.xp = 2;
+        this.monsters.push(g);
+        this.emit({ t: 'summon', x: g.x, y: g.y });
+        n++;
+      }
+    }
+    if (n) this.say(msg, '#ffd54f');
+    return n > 0;
+  }
+
   dragonTurn(m, md, vis) {
     const p = this.p;
     if (m.breath) {
@@ -1756,20 +2212,22 @@ export class Dungeon {
       m.cd = 4;
       const inRange = Math.hypot(m.x - p.x, m.y - p.y) <= 7.5;
       if (inRange && this.los(m.x, m.y, p.x, p.y)) {
-        const dmg = Math.max(4, this.rng.int(11, 17) - Math.floor(this.def() / 2));
+        let dmg = Math.max(4, this.rng.int(11, 17) - Math.floor(this.def() / 2));
+        const stone = questState(this, 'flame') === 'active';
+        if (stone) dmg = Math.round(dmg * 0.7);
         this.emit({ t: 'breath', x0: m.x, y0: m.y, x1: p.x, y1: p.y });
-        this.say(`The dragon breathes fire! (-${dmg} HP)`, '#ff5555');
+        this.say(`Vyrnax breathes fire! (-${dmg} HP)${stone ? ' The Sunstone flares and dulls the flames.' : ''}`, '#ff5555');
         this.hurtPlayer(dmg, 'dragon fire');
       } else {
         this.emit({ t: 'breath', x0: m.x, y0: m.y, x1: p.x, y1: p.y, miss: true });
-        this.say("The dragon's fire roars past you.", '#ff9e64');
+        this.say("Vyrnax's fire roars past you.", '#ff9e64');
       }
       return true;
     }
     m.cd--;
     if (m.cd <= 0 && vis && md > 1 && md <= 7) {
       m.breath = true;
-      this.say('The dragon inhales deeply... break line of sight!', '#ff5555');
+      this.say('Vyrnax inhales deeply... break line of sight!', '#ff5555');
       this.emit({ t: 'charge', uid: m.uid });
       return true;
     }
@@ -1778,7 +2236,14 @@ export class Dungeon {
 
   chase(m, dist) {
     const p = this.p;
-    if (Math.abs(m.x - p.x) + Math.abs(m.y - p.y) === 1) {
+    const nextToHero = Math.abs(m.x - p.x) + Math.abs(m.y - p.y) === 1;
+    // a pet next to it may draw the attack (dogs more often)
+    const pet = activePet(this);
+    if (pet && Math.abs(m.x - pet.x) + Math.abs(m.y - pet.y) === 1 && (!nextToHero || this.rng.chance(PETS[pet.id].taunt))) {
+      hurtPet(this, m);
+      return;
+    }
+    if (nextToHero) {
       this.monsterHit(m, 1);
       return;
     }
@@ -1844,8 +2309,8 @@ export class Dungeon {
     }
     if (this.aegisBlock(m)) return;
     const dmg = Math.max(1, Math.round(this.rng.int(m.lo, m.hi) * mult) - this.def());
-    this.say(`The ${m.name} ${mult > 1 ? 'smashes' : 'hits'} you for ${dmg}.`, '#ff6b6b');
-    this.hurtPlayer(dmg, m.boss ? `the ${m.name}` : article(m.name));
+    this.say(`${cap(theName(m))} ${mult > 1 ? 'smashes' : 'hits'} you for ${dmg}.`, '#ff6b6b');
+    this.hurtPlayer(dmg, m.boss ? theName(m) : article(m.name));
     const thorns = this.stat('thorns');
     if (!this.over && thorns > 0 && this.monsters.includes(m)) {
       this.damageMonster(m, thorns, { verb: 'Thorns prick' });
@@ -1856,23 +2321,23 @@ export class Dungeon {
     const p = this.p;
     this.emit({ t: 'bolt', kind: m.fire ? 'fire' : 'arrow', x0: m.x, y0: m.y, x1: p.x, y1: p.y, color: m.fire ? '#ff7043' : '#e5e9f0' });
     if (this.rng.chance(this.dodgeChance() + 0.2)) {
-      this.say(`The ${m.name}'s ${m.fire ? 'fire' : 'arrow'} misses.`);
+      this.say(`${cap(theName(m))}'s ${m.fire ? 'fire' : 'arrow'} misses.`);
       this.emit({ t: 'miss' });
       return;
     }
     if (this.aegisBlock(m)) return;
     const dmg = Math.max(1, this.rng.int(m.lo, m.hi) - this.def());
-    this.say(`The ${m.name} ${m.fire ? 'scorches' : 'shoots'} you for ${dmg}.`, '#ff6b6b');
-    this.hurtPlayer(dmg, article(m.name));
+    this.say(`${cap(theName(m))} ${m.fire ? 'scorches' : 'shoots'} you for ${dmg}.`, '#ff6b6b');
+    this.hurtPlayer(dmg, m.boss ? theName(m) : article(m.name));
   }
 
   // ---------------------------------------------------------------- pathing for tap-to-move / explore
   playerPassable(x, y, target, risky = false) {
     const t = this.tile(x, y);
     if (!this.explored[idx(x, y)]) return false;
-    if (t === T.WALL) return false;
     if (t === T.LOCKED) return target && this.p.keys > 0;
-    if (target) return true;
+    if (target) return t !== T.WALL;
+    if (SOLID.has(t) || this.npcAt(x, y)) return false;
     if (t === T.LAVA && !risky) return false;
     if (this.isMerchant(x, y)) return false;
     const tr = this.trapAt(x, y);
@@ -1892,6 +2357,7 @@ export class Dungeon {
 
   /** Path to the nearest unexplored edge or item. Falls back to the stairs if `toStairs`. */
   explorePath(toStairs = false) {
+    if (this.inTown) return null;
     if (toStairs) {
       if (!this.stairs || !this.explored[idx(this.stairs.x, this.stairs.y)]) return null;
       return this.pathTo(this.stairs.x, this.stairs.y);

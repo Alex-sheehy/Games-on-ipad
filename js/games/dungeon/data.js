@@ -5,7 +5,16 @@ export const H = 32;
 export const MAX_FLOOR = 10;
 export const FOV_RADIUS = 7;
 
-export const T = { WALL: 0, FLOOR: 1, DOOR: 2, OPEN: 3, LOCKED: 4, LAVA: 5 };
+export const T = {
+  WALL: 0, FLOOR: 1, DOOR: 2, OPEN: 3, LOCKED: 4, LAVA: 5, WAYSTONE: 6,
+  // town tiles
+  GRASS: 7, PATH: 8, WATER: 9, TREE: 10, HOUSE: 11, ROOF: 12, HDOOR: 13, WELL: 14, FLOWERS: 15, BRIDGE: 16,
+};
+/** Tiles nobody can walk onto. */
+export const SOLID = new Set([T.WALL, T.WATER, T.TREE, T.HOUSE, T.ROOF, T.HDOOR, T.WELL]);
+/** Floors with a waystone back to town (it also unlocks that depth at the well). */
+export const WAYSTONE_FLOORS = [2, 4, 6, 8];
+export const TOWN_NAME = 'Brightwater';
 
 export const THEMES = [
   {
@@ -43,9 +52,12 @@ export const MONSTERS = {
   imp: { name: 'fire imp', color: '#ff7043', hp: 14, lo: 4, hi: 7, xp: 18, from: 8, to: 10, ai: 'ranged', range: 4, fire: true },
 };
 
+// proper: a name, not a kind of creature ("Vyrnax", not "the Vyrnax").
 export const BOSSES = {
-  king: { name: 'Goblin King', color: '#ffd54f', hp: 70, lo: 5, hi: 9, xp: 60, ai: 'summoner', boss: true },
-  dragon: { name: 'Dragon', color: '#ff5555', hp: 160, lo: 8, hi: 13, xp: 150, ai: 'dragon', boss: true, fire: true },
+  warden: { name: 'Bone Warden', color: '#e5e9f0', hp: 48, lo: 4, hi: 7, xp: 40, ai: 'warden', boss: true, floor: 3 },
+  king: { name: 'Goblin King', color: '#ffd54f', hp: 70, lo: 5, hi: 9, xp: 60, ai: 'summoner', boss: true, floor: 5 },
+  seren: { name: 'Seren the Ashen', color: '#ff7043', hp: 115, lo: 6, hi: 10, xp: 110, ai: 'seren', boss: true, fire: true, range: 5, proper: true, floor: 8 },
+  dragon: { name: 'Vyrnax', color: '#ff5555', hp: 160, lo: 8, hi: 13, xp: 150, ai: 'dragon', boss: true, fire: true, proper: true, floor: 10 },
 };
 
 export const WEAPONS = [
@@ -74,8 +86,11 @@ export const BOWS = [
   { name: 'Elven Bow', lo: 5, hi: 8, range: 8, tier: 8 },
 ];
 
-export const SAVE_VERSION = 2;
+export const SAVE_VERSION = 3;
 export const BASE_BAG = 10;
+export const STASH_SIZE = 20;
+/** Share of gold lost when the hero falls in the dungeon. */
+export const DEATH_GOLD_LOSS = 0.3;
 
 // Equipment slots on the hero; an item's kind says which slot it goes in.
 export const SLOTS = ['weapon', 'armor', 'ranged', 'ring', 'amulet'];
@@ -162,6 +177,7 @@ export const CONSUMABLES = {
   teleport: { name: 'Scroll of Teleport', desc: 'Vanish to a random spot on this floor.', color: '#c792ea' },
   mapping: { name: 'Scroll of Mapping', desc: 'Reveal the whole floor.', color: '#4dd0e1' },
   elixir: { name: 'Elixir of Life', desc: 'Permanently +6 max HP.', color: '#ffd54f' },
+  portal: { name: 'Scroll of Town Portal', desc: 'Return to Brightwater from anywhere in the dungeon.', color: '#ffe08a' },
 };
 
 export const CLASSES = {
@@ -182,7 +198,7 @@ export const CLASSES = {
   },
   ranger: {
     name: 'Ranger', color: '#a3c255', hp: 26, atk: 1, def: 0, crit: 0.1, dodge: 0.08,
-    ability: 'volley', weapon: 'Dagger', bow: 'Shortbow', arrows: 30, mp: 4, mpEvery: 5, spells: [], locked: true,
+    ability: 'volley', weapon: 'Dagger', bow: 'Shortbow', arrows: 30, mp: 4, mpEvery: 5, spells: [],
     desc: 'Starts with a Shortbow and 30 arrows. Eagle Eye: +1 range and +10% crit with bows. Volley shoots every enemy in range.',
   },
 };
@@ -194,23 +210,19 @@ export const ABILITIES = {
   volley: { name: 'Volley', cd: 7 },
 };
 
-// ---------------------------------------------------------------- progress between runs
-export const UNLOCKS = {
-  ranger: { name: 'Ranger', cost: 60, desc: 'A 4th class: an archer with Volley.' },
-  explorer: { name: 'Explorer kit', cost: 20, kit: true, desc: '2 extra healing potions and a Scroll of Mapping.' },
-  archer: { name: 'Archer kit', cost: 30, kit: true, desc: 'A Shortbow and 20 arrows.' },
-  scholar: { name: 'Scholar kit', cost: 40, kit: true, desc: 'A random spellbook and +4 max mana.' },
+// ---------------------------------------------------------------- town services
+/** Training with Captain Hale: permanent, paid in gold. cost[i] is the price of level i+1. */
+export const TRAINING = {
+  vitality: { name: 'Vitality', desc: '+4 max HP', cost: [60, 120, 200, 320, 480] },
+  wisdom: { name: 'Wisdom', desc: '+2 max mana', cost: [80, 160, 280, 420] },
+  pockets: { name: 'Deep Pockets', desc: '+1 bag slot', cost: [120, 300, 600] },
+  fortune: { name: 'Fortune', desc: '+10% gold found', cost: [100, 220, 400] },
+  weapons: { name: 'Weapon Drills', desc: '+1 attack', cost: [250, 650] },
+  guard: { name: 'Shield Drills', desc: '+1 defense', cost: [250, 650] },
 };
-export const KITS = ['explorer', 'archer', 'scholar'];
 
-export const UPGRADES = {
-  vitality: { name: 'Vitality', desc: '+3 max HP', cost: [15, 30, 45] },
-  pockets: { name: 'Deep Pockets', desc: '+1 bag slot', cost: [25, 50] },
-  fortune: { name: 'Fortune', desc: '+10% gold', cost: [15, 30, 45] },
-  wisdom: { name: 'Wisdom', desc: '+2 max mana', cost: [20, 40, 60] },
-  quiver: { name: 'Quiver', desc: '+10 starting arrows', cost: [10, 20, 30] },
-  lore: { name: 'Lore', desc: 'Start with a Scroll of Mapping', cost: [30] },
-};
+/** Bram's reforge: raise a weapon or armour one rarity (adds an affix). Price by current rarity. */
+export const REFORGE_COST = { common: 60, magic: 160, rare: 380 };
 
 export const PERKS = {
   vitality: { name: 'Vitality', desc: '+10 max HP' },
