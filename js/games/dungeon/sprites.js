@@ -629,13 +629,22 @@ SPRITES.bow_back = { px: BOW_BACK };
 export function itemSprite(it) {
   switch (it.kind) {
     case 'weapon': return `i_${WEAPON_ART[it.base] || 'sword'}`;
+    case 'bow': return it.base === 'Crossbow' ? 'crossbow' : 'bow';
     case 'potion': case 'elixir': case 'mana': return 'potion';
     case 'fireball': case 'teleport': case 'mapping': return 'scroll';
     default: return SPRITES[it.kind] ? it.kind : 'gold';
   }
 }
 
-/** Palette overrides that recolour an item's sprite (potion colour, armour tier…). */
+const GEM = { common: '#e6edf3', magic: '#5fa8ff', rare: '#ffd54f', epic: '#c77dff', legendary: '#ff8a3d' };
+const SPELL_TINTS = {
+  firebolt: ['#d8552e', '#7d2412'], frost: ['#4fa8d8', '#24597d'], lightning: ['#d8c22e', '#7d6a12'],
+  heal: ['#4fae5a', '#24642c'], blink: ['#8a4fd8', '#4a247d'], nova: ['#d8402e', '#7d1a12'],
+};
+const WAND_TIPS = { firebolt: '#ff9e45', frost: '#7fd8ff', lightning: '#fff27a' };
+const BOW_TINTS = { 'Elven Bow': { b: '#d9c27a', B: '#8a7330' }, Longbow: { b: '#7a4a24', B: '#4a2a12' } };
+
+/** Palette overrides that recolour an item's sprite (potion colour, armour tier, gem…). */
 export function itemPalette(it) {
   if (it.kind in POTION_TINTS) {
     const [l, L] = POTION_TINTS[it.kind];
@@ -646,7 +655,19 @@ export function itemPalette(it) {
     const t = ARMOR_TINTS[it.base];
     if (t) return { a: t[0], A: t[1] };
   }
+  if (it.kind === 'ring' || it.kind === 'amulet') return { j: GEM[it.rarity] || GEM.magic };
+  if (it.kind === 'spellbook') {
+    const [h, H] = SPELL_TINTS[it.spell] || SPELL_TINTS.blink;
+    return { h, H };
+  }
+  if (it.kind === 'wand') return { j: WAND_TIPS[it.spell] || '#5fd6e8' };
+  if (it.kind === 'bow' && BOW_TINTS[it.base]) return BOW_TINTS[it.base];
   return null;
+}
+
+/** Cache key that matches itemPalette's output. */
+export function itemPalKey(it) {
+  return `${it.kind}|${it.base || ''}|${it.rarity || ''}|${it.spell || ''}`;
 }
 
 // ---------------------------------------------------------------- baking (browser only)

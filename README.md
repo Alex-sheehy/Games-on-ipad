@@ -5,7 +5,7 @@ JavaScript modules: no build step, no dependencies.
 
 | # | Game | Notes |
 |---|------|-------|
-| 1 | Dungeon | Turn-based roguelike: 3 classes, 10 floors, shops, perks, a dragon. Auto-saves. |
+| 1 | Dungeon | Turn-based pixel-art roguelike: 4 classes, 10 floors, bows & spells, rarity loot with legendary uniques, shops, perks, a dragon. Earn souls for permanent upgrades. Auto-saves. |
 | 2 | Ember Rift | Real-time action roguelite: joystick + dash, 3 acts, upgrades, permanent unlocks. |
 | 3 | Tiny Factory | Automation sim: miners, belts, smelters, assemblers, 8 goals. Auto-saves. |
 | 4–0 | Snake, Tetris, 2048, Minesweeper, Tic-Tac-Toe, Hangman, Tower Defense | Classics. |
