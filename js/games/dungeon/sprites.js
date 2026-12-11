@@ -910,6 +910,165 @@ const TOWN_TILES = {
   },
 };
 
+// ---------------------------------------------------------------- dungeon dressing
+/** Cobweb in the top-left corner, drawn from a few radial threads and two arcs. */
+function cobweb() {
+  const g = Array.from({ length: SIZE }, () => Array(SIZE).fill('.'));
+  const put = (x, y, ch = 'g') => {
+    if (x >= 0 && y >= 0 && x < SIZE && y < SIZE) g[y][x] = ch;
+  };
+  for (let i = 0; i < 10; i++) {
+    put(i, 0, 'w');
+    put(0, i, 'w');
+    if (i < 8) put(i, i);
+    if (i < 5) {
+      put(i * 2, i);
+      put(i, i * 2);
+    }
+  }
+  for (const r of [3.5, 6.5]) {
+    for (let a = 0; a <= 90; a += 6) {
+      const t = (a * Math.PI) / 180;
+      put(Math.round(Math.cos(t) * r), Math.round(Math.sin(t) * r));
+    }
+  }
+  return g.map((row) => row.join(''));
+}
+
+// Tile overlays use the theme keys 1-4 where they should match the floor.
+const DECOR_SPRITES = {
+  torch: {
+    pal: { b: '#6b4a2a', B: '#3b2a1f' },
+    px: [
+      '................', '.......f........', '......fyf.......', '.....oyfyo......',
+      '.....oyffo......', '......offo......', '.......oo.......', '......kbbk......',
+      '......kbBk......', '.....kMMMMk.....', '......kMMk......', '.......kk.......',
+      '................', '................', '................', '................',
+    ],
+    alt: [
+      '................', '........f.......', '.......fyf......', '......oyfyo.....',
+      '.....oyffyo.....', '......offo......', '.......oo.......', '......kbbk......',
+      '......kbBk......', '.....kMMMMk.....', '......kMMk......', '.......kk.......',
+      '................', '................', '................', '................',
+    ],
+  },
+  bones: {
+    pal: { w: '#d9d2c0', g: '#9a9282' },
+    px: [
+      '................', '................', '................', '................',
+      '................', '................', '................', '................',
+      '................', '..kk.......kk...', '.kwwk.....kwwk..', '..kwwkkkkkwwk...',
+      '...kgwwwwwgk....', '..kwwkkkkkwwk...', '.kwwk.....kwwk..', '..kk.......kk...',
+    ],
+  },
+  skull: {
+    pal: { w: '#d9d2c0', g: '#9a9282' },
+    px: [
+      '................', '................', '................', '................',
+      '................', '................', '................', '.........kkkkk..',
+      '........kwwwwwk.', '.......kwwwwwwwk', '.......kwkkwkkwk', '.......kwkkwkkwk',
+      '........kwwgwwk.', '.........kwkwk..', '..........kkk...', '................',
+    ],
+  },
+  web: { pal: { w: '#c9d1d9', g: '#8b949e' }, px: cobweb() },
+  crack: {
+    px: [
+      '................', '................', '.....1..........', '......1.........',
+      '......11........', '.......1...1....', '.......11.1.....', '........11......',
+      '........1.......', '.......1........', '......1.11......', '.....1....1.....',
+      '..........1.....', '................', '................', '................',
+    ],
+  },
+  moss: {
+    px: [
+      '................', '................', '................', '...EE...........',
+      '..EeeE.....E....', '..EeeeE...EeE...', '...EEE.....E....', '................',
+      '.........EE.....', '.......EEeeE....', '......EeeeeeE...', '.......EEEEE....',
+      '..E.............', '.EeE............', '..E.............', '................',
+    ],
+  },
+  shroom: {
+    pal: { w: '#cfe8e8' },
+    px: [
+      '................', '................', '................', '................',
+      '................', '................', '..........kk....', '.........kcck...',
+      '........kcCcck..', '.........kwwk...', '...kk.....kwk...', '..kcck....kwk...',
+      '.kcCcck...kwk...', '..kwwk..........', '...kwk..........', '...kk...........',
+    ],
+  },
+  ash: {
+    px: [
+      '................', '................', '....GG..........', '...GgGG.........',
+      '....GG......G...', '...........GgG..', '............G...', '.....o..........',
+      '................', '..G.......GG....', '.GgG.....GgGG...', '..G.......GG....',
+      '................', '.......G........', '......GoG.......', '.......G........',
+    ],
+  },
+  fountain: {
+    px: [
+      '................', '.......kk.......', '......kcck......', '.......cc.......',
+      '......kmmk......', '......kmMk......', '...kkkkmMkkkk...', '..kmmmmmmmmmmk..',
+      '.kmccccccccccmk.', '.kmcCccccCcccmk.', '.kmccccccccccmk.', '.kMmmmmmmmmmmMk.',
+      '..kMMMMMMMMMMk..', '...kMMMMMMMMk...', '....kkkkkkkk....', '................',
+    ],
+  },
+  shrine: {
+    px: [
+      '......kkkk......', '.....kyffyk.....', '.....kyffyk.....', '......kyyk......',
+      '.......kk.......', '.....kkkkkk.....', '....kmmmmmmk....', '.....kmMMmk.....',
+      '.....kmyymk.....', '.....kmMymk.....', '.....kmyMmk.....', '.....kmyymk.....',
+      '.....kmMMmk.....', '....kmmmmmmk....', '...kMMMMMMMMk...', '...kkkkkkkkkk...',
+    ],
+  },
+  note: {
+    pal: { w: '#e8d9b0', G: '#7a6a4a' },
+    px: [
+      '................', '................', '................', '....kkkkkkkk....',
+      '...kwwwwwwwwk...', '...kwGGGGGwwk...', '...kwwwwwwwwk...', '...kwGGGGwGwk...',
+      '...kwwwwwwwwk...', '...kwGGwGGGwk...', '...kwwwwwwwwk...', '...kwGGGGwwwk...',
+      '...kwwwwwwwwk...', '....kkkkkkkk....', '................', '................',
+    ],
+  },
+  lantern: {
+    pal: { r: '#e04848' },
+    px: [
+      '.......kk.......', '.......kk.......', '......kkkk......', '.....krrrrk.....',
+      '....kryffyrk....', '....kryffyrk....', '....kryffyrk....', '.....krrrrk.....',
+      '......kkkk......', '.......yy.......', '................', '................',
+      '................', '................', '................', '................',
+    ],
+  },
+};
+
+const NEW_MONSTERS = {
+  spider: {
+    pal: { P: '#4a3b52', p: '#7a6a86', r: '#ff5555' },
+    px: [
+      '................', '................', '................', '................',
+      '................', '.k..k......k..k.', '..k..k....k..k..', '...k..kkkk..k...',
+      '.kk.kkPPPPkk.kk.', 'k..kPPPpPPPPk..k', '...kPPPPPPPrrk..', '..kkPPPPPPPPPk..',
+      '.k..kPPPPPPPk.k.', 'k..k.kkkkkkk.k.k', '..k..k....k..k..', '................',
+    ],
+  },
+  cultist: {
+    pal: { G: '#4b4650', g: '#6e6874' },
+    px: [
+      '......kkkk......', '.....kGGGGk.....', '....kGGGGGGk....', '....kGkkkkGk....',
+      '....kGkokoGk....', '....kGkkkkGk....', '.....kGGGGk.....', '....kGGooGGk....',
+      '...kGGGooGGGk...', '...kGgGooGgGk...', '..ksGGGGGGGGsk..', '...kGGGGGGGGk...',
+      '...kGGgGGgGGk...', '...kGGGGGGGGk...', '..kGGGGGGGGGGk..', '..kkkkkkkkkkkk..',
+    ],
+  },
+  mimic: {
+    px: [
+      '................', '................', '...kkkkkkkkkk...', '..kbbbbbbbbbbk..',
+      '..kbBBBBBBBBbk..', '..kyyyyyyyyyyk..', '..kwkwkwkwkwkk..', '..kRRRRRRRRRRk..',
+      '..kRrrRRRRrrRk..', '..kwkwkwkwkwkk..', '..kyyyyyyyyyyk..', '..kbbbkyykbbbk..',
+      '..kbBBBBBBBBbk..', '..kyyyyyyyyyyk..', '..kkkkkkkkkkkk..', '................',
+    ],
+  },
+};
+
 // ---------------------------------------------------------------- registry
 export const SPRITES = {};
 const add = (group, prefix = '') => {
@@ -924,6 +1083,8 @@ add(QUEST_SPRITES);
 add(TILE_SPRITES);
 add(TOWN_TILES);
 add(SHOT_SPRITES);
+add(DECOR_SPRITES);
+add(NEW_MONSTERS, 'm_');
 SPRITES.q_ring = { px: ITEM_SPRITES.ring.px, pal: { j: '#ffd54f' } };
 for (const [k, v] of Object.entries(HERO)) SPRITES[`hero_${k}`] = v;
 for (const [k, v] of Object.entries(WEAPON_LAYERS)) SPRITES[`w_${k}`] = { px: v };
@@ -937,6 +1098,7 @@ export function itemSprite(it) {
     case 'potion': case 'elixir': case 'mana': return 'potion';
     case 'fireball': case 'teleport': case 'mapping': case 'portal': return 'scroll';
     case 'quest': return QITEMS[it.q] ? QITEMS[it.q].sprite : 'gold';
+    case 'lore': return 'note';
     default: return SPRITES[it.kind] ? it.kind : 'gold';
   }
 }
