@@ -19,3 +19,11 @@ JavaScript modules: no build step, no dependencies.
 - Game logic is in pure modules (`js/games/*/logic.js` and friends); tests: `npm test`
   (Node 20+, uses `node --test`).
 - Each game exports `{ create(host) }`; see `js/main.js` for the host API.
+
+## Offline play
+A service worker (`sw.js`) stores every file on the device. Open the hub (or the Home Screen app)
+online once and wait for **✓ Ready to play offline** under the menu; after that it works in
+airplane mode. When a new version is merged into `main`, it downloads on the next online launch.
+
+After changing any file the site serves, run `npm run sw` to refresh the file list and version
+in `sw.js` (the tests fail until you do).
