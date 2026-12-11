@@ -1,6 +1,9 @@
 // Dungeon: rendering, touch/keyboard controls and panels on top of logic.js.
 import { Dungeon, itemName, itemDesc, BAG_SIZE, idx } from './logic.js';
-import { W, H, T, THEMES, themeFor, CLASSES, PERKS, MAX_FLOOR, CONSUMABLES } from './data.js';
+import { W, H, T, THEMES, themeFor, CLASSES, PERKS, MAX_FLOOR, FOV_RADIUS } from './data.js';
+import { baked, blit, drawSprite, heroCanvas, itemSprite, itemPalette, spriteColors } from './sprites.js';
+
+const TRAP_SPRITES = { spike: 'spike', alarm: 'alarm', teleport: 'tele' };
 import { Fx, fillRound, circle, text, bar, shade, clamp, smooth } from '../../core/draw.js';
 import { Camera } from '../../core/canvas.js';
 import { keyDir, DIRS, Gesture, holdRepeat } from '../../core/input.js';
@@ -15,6 +18,22 @@ export default {
   },
 };
 
+/** A crisp, scaled-up copy of a baked 16×16 sprite for use in panels. */
+function spriteIcon(canvas, size = 40) {
+  const c = document.createElement('canvas');
+  c.width = 16;
+  c.height = 16;
+  c.getContext('2d').drawImage(canvas, 0, 0);
+  c.className = 'sprite-icon';
+  c.style.width = c.style.height = `${size}px`;
+  return c;
+}
+
+function itemIcon(it, size = 40) {
+  const pal = itemPalette(it);
+  return spriteIcon(baked(itemSprite(it), { pal, cacheKey: pal ? `${it.kind}|${it.base || ''}` : '' }), size);
+}
+
 class DungeonView {
   constructor(host) {
     this.host = host;
@@ -23,7 +42,8 @@ class DungeonView {
     this.gesture = new Gesture();
     this.g = null;
     this.vis = new Map();
-    this.pv = { x: 0, y: 0, bx: 0, by: 0, flash: 0 };
+    this.pv = { x: 0, y: 0, bx: 0, by: 0, flash: 0, face: 1 };
+    this.info = null;
     this.shots = [];
     this.ghosts = [];
     this.auto = null;
@@ -58,7 +78,8 @@ class DungeonView {
   }
 
   resize(w, h) {
-    this.ts = Math.round(clamp(Math.min(w / 22, h / 13), 26, 52));
+    // sprites are 16px: keep tiles at whole multiples so pixels stay crisp
+    this.ts = 16 * clamp(Math.round(Math.min(w / 22, h / 13) / 16), 2, 4);
     if (this.g) this.snapVisuals();
   }
 
@@ -77,15 +98,16 @@ class DungeonView {
     }
     for (const [id, c] of Object.entries(CLASSES)) {
       body.append(el('button', {
-        class: 'choice',
+        class: 'choice row',
         style: { borderLeft: `6px solid ${c.color}` },
         onclick: () => {
           this.host.store.remove(SAVE_KEY);
           this.closePanel();
           this.begin(Dungeon.newRun(id));
         },
-      }, el('b', { style: { color: c.color } }, `New ${c.name}`), c.desc,
-      el('div', { style: { color: '#8b949e', fontSize: '13px', marginTop: '4px' } }, `HP ${c.hp} · crit ${Math.round(c.crit * 100)}% · dodge ${Math.round(c.dodge * 100)}%`)));
+      }, spriteIcon(heroCanvas(id, { weapon: c.weapon, armor: id === 'warrior' ? 'Leather Armor' : null }), 56),
+      el('div', {}, el('b', { style: { color: c.color } }, `New ${c.name}`), c.desc,
+        el('div', { style: { color: '#8b949e', fontSize: '13px', marginTop: '4px' } }, `HP ${c.hp} · crit ${Math.round(c.crit * 100)}% · dodge ${Math.round(c.dodge * 100)}%`))));
     }
     this.openPanel({ title: 'Choose your hero', body, closable: false });
   }
@@ -106,7 +128,7 @@ class DungeonView {
   snapVisuals() {
     const g = this.g;
     this.vis.clear();
-    for (const m of g.monsters) this.vis.set(m.uid, { x: m.x, y: m.y, bx: 0, by: 0, flash: 0 });
+    for (const m of g.monsters) this.vis.set(m.uid, { x: m.x, y: m.y, bx: 0, by: 0, flash: 0, face: m.x > g.p.x ? -1 : 1 });
     Object.assign(this.pv, { x: g.p.x, y: g.p.y, bx: 0, by: 0 });
     const c = this.world(g.p.x, g.p.y);
     this.cam.snap(c.x, c.y);
@@ -273,17 +295,29 @@ class DungeonView {
     const vis = g.isVisible(tx, ty);
     const m = vis && g.monsterAt(tx, ty);
     const o = g.itemAt(tx, ty);
-    let msg;
-    if (m) msg = `${m.boss ? '' : 'A '}${m.name}: HP ${Math.max(0, m.hp)}/${m.maxhp}, hits ${m.lo}-${m.hi}${m.awake ? '' : ' (asleep)'}`;
-    else if (g.isMerchant(tx, ty)) msg = 'A travelling merchant. Bump into them to trade.';
-    else if (o) msg = `${itemName(o.item)}: ${itemDesc(o.item)}`;
-    else if (g.stairs && tx === g.stairs.x && ty === g.stairs.y) msg = 'Stairs down.';
-    else {
+    let info;
+    if (m) {
+      info = {
+        title: m.boss ? m.name : m.name[0].toUpperCase() + m.name.slice(1),
+        text: `HP ${Math.max(0, m.hp)}/${m.maxhp} · hits ${m.lo}-${m.hi}${m.awake ? '' : ' · asleep'}`,
+        canvas: baked(`m_${m.type}`),
+        color: m.boss ? '#ff5555' : '#e6edf3',
+      };
+    } else if (g.isMerchant(tx, ty)) {
+      info = { title: 'Merchant', text: 'Bump into them to trade.', canvas: baked('merchant') };
+    } else if (o) {
+      const pal = itemPalette(o.item);
+      info = { title: itemName(o.item), text: itemDesc(o.item), canvas: baked(itemSprite(o.item), { pal, cacheKey: pal ? `${o.item.kind}|${o.item.base || ''}` : '' }), color: o.item.affix ? '#4dd0e1' : '#e6edf3' };
+    } else if (g.stairs && tx === g.stairs.x && ty === g.stairs.y) {
+      info = { title: 'Stairs down', text: `Leads to floor ${g.floor + 1}.` };
+    } else {
       const tr = g.trapAt(tx, ty);
       const t = g.tile(tx, ty);
-      msg = tr && tr.known ? `A ${tr.type} trap.` : t === T.LAVA ? 'Lava. It burns.' : t === T.LOCKED ? 'A locked vault door.' : t === T.DOOR ? 'A door.' : t === T.WALL ? 'Rock.' : 'Floor.';
+      const msg = tr && tr.known ? `A ${tr.type} trap.` : t === T.LAVA ? 'Lava. It burns.' : t === T.LOCKED ? 'A locked vault door. Find the key.' : t === T.DOOR ? 'A door.' : t === T.WALL ? 'Solid rock.' : 'Floor.';
+      info = { title: msg, text: '' };
+      if (tr && tr.known) info.canvas = baked(TRAP_SPRITES[tr.type]);
     }
-    this.host.toast(msg, 2200);
+    this.info = { ...info, t: 0, life: 2.6 };
   }
 
   // ---------------------------------------------------------------- events → animation
@@ -294,6 +328,7 @@ class DungeonView {
       switch (e.t) {
         case 'attack': {
           const dx = e.x - g.p.x, dy = e.y - g.p.y;
+          if (dx) this.pv.face = Math.sign(dx);
           this.pv.bx = dx * 0.35;
           this.pv.by = dy * 0.35;
           break;
@@ -310,8 +345,10 @@ class DungeonView {
         }
         case 'kill': {
           const c = at(e.x, e.y);
-          this.fx.burst(c.x, c.y, { n: e.boss ? 60 : 18, color: e.color, speed: ts * 4, life: 0.7, size: 4 });
-          this.ghosts.push({ x: e.x, y: e.y, color: e.color, t: 0.35 });
+          const key = `m_${e.type}`;
+          for (const col of spriteColors(key)) this.fx.burst(c.x, c.y, { n: e.boss ? 24 : 7, color: col, speed: ts * 4, life: 0.7, size: Math.max(3, ts / 12) });
+          const v = this.vis.get(e.uid);
+          this.ghosts.push({ x: e.x, y: e.y, key, size: ts * (e.type === 'dragon' ? 1.6 : e.boss ? 1.3 : 1), flip: v ? v.face < 0 : false, t: 0.4 });
           this.vis.delete(e.uid);
           if (e.boss) this.fx.shake(10, 0.5);
           break;
@@ -333,6 +370,7 @@ class DungeonView {
           const m = g.monsters.find((mm) => mm.uid === e.uid);
           const v = this.vis.get(e.uid);
           if (m && v) {
+            if (g.p.x !== m.x) v.face = Math.sign(g.p.x - m.x);
             v.bx = (g.p.x - m.x) * 0.35;
             v.by = (g.p.y - m.y) * 0.35;
           }
@@ -378,7 +416,7 @@ class DungeonView {
           A.play('click');
           break;
         case 'bolt':
-          this.shots.push({ ...e, t: 0, dur: 0.16 });
+          this.shots.push({ ...e, t: 0, dur: e.kind === 'arrow' ? 0.14 : 0.2 });
           A.play('shoot');
           break;
         case 'breath':
@@ -469,9 +507,10 @@ class DungeonView {
     for (const m of g.monsters) {
       let v = this.vis.get(m.uid);
       if (!v) {
-        v = { x: m.x, y: m.y, bx: 0, by: 0, flash: 0 };
+        v = { x: m.x, y: m.y, bx: 0, by: 0, flash: 0, face: 1 };
         this.vis.set(m.uid, v);
       }
+      if (Math.abs(m.x - v.x) > 0.05) v.face = m.x > v.x ? 1 : -1;
       v.x += (m.x - v.x) * k;
       v.y += (m.y - v.y) * k;
       v.bx -= v.bx * kb;
@@ -479,6 +518,7 @@ class DungeonView {
       v.flash = Math.max(0, v.flash - dt);
     }
     const pv = this.pv;
+    if (Math.abs(g.p.x - pv.x) > 0.05) pv.face = g.p.x > pv.x ? 1 : -1;
     pv.x += (g.p.x - pv.x) * k;
     pv.y += (g.p.y - pv.y) * k;
     pv.bx -= pv.bx * kb;
@@ -494,6 +534,11 @@ class DungeonView {
     }
     this.shots = this.shots.filter((s) => !s.done);
     for (const gh of this.ghosts) gh.t -= dt;
+    if (this.info) {
+      this.info.life -= dt;
+      this.info.t = Math.min(this.info.life, this.info.t + dt);
+      if (this.info.life <= 0) this.info = null;
+    }
     this.ghosts = this.ghosts.filter((gh) => gh.t > 0);
     if (this.marker) {
       this.marker.t -= dt;
@@ -520,9 +565,12 @@ class DungeonView {
     if (!g) return;
     const ts = this.ts;
     const th = THEMES[themeFor(g.floor)];
+    this.theme = th;
 
     ctx.save();
-    this.cam.apply(ctx, w, h, this.fx.sx, this.fx.sy);
+    // whole-pixel camera so tiles line up without seams
+    ctx.translate(Math.round(w / 2 - this.cam.x + this.fx.sx), Math.round(h / 2 - this.cam.y + this.fx.sy));
+    ctx.imageSmoothingEnabled = false;
     const x0 = Math.max(0, Math.floor((this.cam.x - w / 2) / ts) - 1);
     const y0 = Math.max(0, Math.floor((this.cam.y - h / 2) / ts) - 1);
     const x1 = Math.min(W - 1, Math.ceil((this.cam.x + w / 2) / ts) + 1);
@@ -536,18 +584,34 @@ class DungeonView {
       }
     }
 
-    // items, traps, stairs, merchant (on explored tiles)
-    if (g.stairs && g.explored[idx(g.stairs.x, g.stairs.y)]) this.drawStairs(ctx, g.stairs.x * ts, g.stairs.y * ts);
-    for (const t of g.traps) if (t.known && g.explored[idx(t.x, t.y)]) this.drawTrap(ctx, t);
+    // stairs, traps, items, merchant (on explored tiles)
+    const frame = Math.floor(this.time * 2) % 2;
+    if (g.stairs && g.explored[idx(g.stairs.x, g.stairs.y)]) this.tileSprite(ctx, 'stairs', g.stairs.x, g.stairs.y, th.floorPal);
+    for (const t of g.traps) {
+      if (t.known && g.explored[idx(t.x, t.y)]) drawSprite(ctx, TRAP_SPRITES[t.type] || 'tele', t.x * ts + ts / 2, t.y * ts + ts / 2, ts);
+    }
     for (const o of g.items) if (g.explored[idx(o.x, o.y)]) this.drawItem(ctx, o.item, o.x * ts + ts / 2, o.y * ts + ts / 2, ts);
-    if (g.merchant && g.explored[idx(g.merchant.x, g.merchant.y)]) this.drawMerchant(ctx, g.merchant.x * ts + ts / 2, g.merchant.y * ts + ts / 2);
+    if (g.merchant && g.explored[idx(g.merchant.x, g.merchant.y)]) {
+      this.shadow(ctx, g.merchant.x * ts + ts / 2, g.merchant.y * ts + ts * 0.9, ts * 0.3);
+      drawSprite(ctx, 'merchant', g.merchant.x * ts + ts / 2, g.merchant.y * ts + ts / 2, ts, { frame });
+    }
 
-    // fog over remembered-but-not-visible tiles
-    ctx.fillStyle = 'rgba(5,6,10,0.58)';
+    // fog over remembered tiles; visible tiles fade with distance from the hero
+    const px = this.pv.x, py = this.pv.y;
     for (let y = y0; y <= y1; y++) {
       for (let x = x0; x <= x1; x++) {
         const i = idx(x, y);
-        if (g.explored[i] && !g.seen.has(i)) ctx.fillRect(x * ts, y * ts, ts, ts);
+        if (!g.explored[i]) continue;
+        let a;
+        if (!g.seen.has(i)) a = 0.62;
+        else {
+          const d = Math.hypot(x - px, y - py);
+          a = clamp((d - 2.5) / (FOV_RADIUS + 1), 0, 1) * 0.42;
+        }
+        if (a > 0.01) {
+          ctx.fillStyle = `rgba(4,5,9,${a})`;
+          ctx.fillRect(x * ts, y * ts, ts, ts);
+        }
       }
     }
 
@@ -560,16 +624,16 @@ class DungeonView {
       ctx.globalAlpha = 1;
     }
 
+    // dying monsters: white silhouette that swells and fades
     for (const gh of this.ghosts) {
-      ctx.globalAlpha = gh.t / 0.35;
-      circle(ctx, gh.x * ts + ts / 2, gh.y * ts + ts / 2, ts * 0.38 * (1 + (0.35 - gh.t)), gh.color);
+      const k = gh.t / 0.4;
+      blit(ctx, baked(gh.key, { silhouette: '#ffffff' }), gh.x * ts + ts / 2, gh.y * ts + ts / 2 - (1 - k) * ts * 0.2, gh.size * (1 + (1 - k) * 0.3), { flip: gh.flip, alpha: k * 0.8 });
     }
-    ctx.globalAlpha = 1;
 
     for (const m of g.monsters) {
       if (!g.seen.has(idx(m.x, m.y))) continue;
-      const v = this.vis.get(m.uid) || { x: m.x, y: m.y, bx: 0, by: 0, flash: 0 };
-      this.drawMonster(ctx, m, (v.x + v.bx) * ts + ts / 2, (v.y + v.by) * ts + ts / 2, v.flash);
+      const v = this.vis.get(m.uid) || { x: m.x, y: m.y, bx: 0, by: 0, flash: 0, face: 1 };
+      this.drawMonster(ctx, m, (v.x + v.bx) * ts + ts / 2, (v.y + v.by) * ts + ts / 2, v);
     }
     this.drawPlayer(ctx, g, (this.pv.x + this.pv.bx) * ts + ts / 2, (this.pv.y + this.pv.by) * ts + ts / 2);
 
@@ -580,15 +644,13 @@ class DungeonView {
       if (s.big) {
         for (let k = 0; k < 3; k++) this.fx.burst(x, y, { n: 2, color: k ? '#ffd54f' : '#ff5555', speed: ts * 1.5, life: 0.35, size: 6 });
         circle(ctx, x, y, ts * 0.35, '#ffb74d');
+      } else if (s.kind === 'arrow') {
+        drawSprite(ctx, 'arrow', x, y, ts * 0.9, { rot: Math.atan2(b.y - a.y, b.x - a.x) });
       } else {
-        ctx.strokeStyle = s.color;
-        ctx.lineWidth = 3;
-        ctx.beginPath();
-        const tx = a.x + (b.x - a.x) * Math.max(0, t - 0.25), ty = a.y + (b.y - a.y) * Math.max(0, t - 0.25);
-        ctx.moveTo(tx, ty);
-        ctx.lineTo(x, y);
-        ctx.stroke();
-        circle(ctx, x, y, 4, s.color);
+        // magic orb with a short glowing trail
+        this.fx.burst(x, y, { n: 1, color: s.color, speed: ts * 0.6, life: 0.25, size: 4 });
+        circle(ctx, x, y, ts * 0.16, s.color);
+        circle(ctx, x, y, ts * 0.08, '#fff6d0');
       }
     }
 
@@ -596,224 +658,115 @@ class DungeonView {
     ctx.restore();
 
     this.drawHud(ctx, g, w, h);
+    if (this.info) this.drawInfo(ctx, w);
+  }
+
+  tileSprite(ctx, key, x, y, base, opts = {}) {
+    const ts = this.ts;
+    blit(ctx, baked(key, { base, cacheKey: `${this.theme.name}|${base === this.theme.wallPal ? 'w' : 'f'}`, frame: opts.frame || 0 }), x * ts + ts / 2, y * ts + ts / 2, ts, opts);
   }
 
   drawTile(ctx, g, th, x, y, t) {
-    const ts = this.ts, px = x * ts, py = y * ts;
     if (t === T.WALL) {
-      ctx.fillStyle = th.wall;
-      ctx.fillRect(px, py, ts, ts);
       const below = g.tile(x, y + 1);
-      ctx.fillStyle = th.wallTop;
-      ctx.fillRect(px + 1, py + 1, ts - 2, below === T.WALL ? ts - 2 : ts * 0.62);
+      this.tileSprite(ctx, below === T.WALL || below === undefined ? 'wall' : 'wallface', x, y, th.wallPal);
       return;
     }
-    ctx.fillStyle = (x + y) % 2 ? th.floor : th.floor2;
-    ctx.fillRect(px, py, ts, ts);
-    const hsh = (x * 73856093) ^ (y * 19349663);
-    if ((hsh & 7) === 0) {
-      ctx.fillStyle = th.dot;
-      ctx.fillRect(px + (hsh >>> 4) % (ts - 6) + 2, py + (hsh >>> 9) % (ts - 6) + 2, 3, 3);
-    }
+    const hsh = ((x * 73856093) ^ (y * 19349663)) >>> 0;
+    const v = hsh % 20;
+    this.tileSprite(ctx, v < 13 ? 'floor' : v < 19 ? 'floor2' : 'floor3', x, y, th.floorPal);
     if (t === T.LAVA) {
-      const p = 0.5 + 0.5 * Math.sin(this.time * 2.5 + x * 1.7 + y * 1.3);
-      ctx.fillStyle = '#b3361a';
-      ctx.fillRect(px, py, ts, ts);
-      ctx.fillStyle = `rgba(255,170,60,${0.25 + p * 0.4})`;
-      ctx.beginPath();
-      ctx.arc(px + ts * (0.3 + 0.4 * p), py + ts * 0.5, ts * 0.22, 0, Math.PI * 2);
-      ctx.fill();
+      this.tileSprite(ctx, 'lava', x, y, th.floorPal, { frame: Math.floor(this.time * 1.6 + (x + y) * 0.37) % 2 });
     } else if (t === T.DOOR || t === T.LOCKED) {
-      const col = t === T.LOCKED ? '#a8842c' : '#7a5230';
-      fillRound(ctx, px + ts * 0.12, py + ts * 0.08, ts * 0.76, ts * 0.84, 4, col);
-      ctx.fillStyle = shade(col, -0.35);
-      ctx.fillRect(px + ts * 0.36, py + ts * 0.1, 2, ts * 0.8);
-      ctx.fillRect(px + ts * 0.62, py + ts * 0.1, 2, ts * 0.8);
-      if (t === T.LOCKED) {
-        circle(ctx, px + ts / 2, py + ts * 0.45, ts * 0.1, '#2a1d0c');
-        ctx.fillStyle = '#2a1d0c';
-        ctx.fillRect(px + ts / 2 - 2, py + ts * 0.45, 4, ts * 0.2);
-      } else circle(ctx, px + ts * 0.74, py + ts * 0.5, ts * 0.05, '#e0c080');
+      this.tileSprite(ctx, t === T.LOCKED ? 'locked' : 'door', x, y, th.floorPal);
     } else if (t === T.OPEN) {
-      ctx.fillStyle = '#7a5230';
       const horiz = g.tile(x - 1, y) === T.WALL && g.tile(x + 1, y) === T.WALL;
-      if (horiz) {
-        ctx.fillRect(px, py, ts * 0.12, ts);
-        ctx.fillRect(px + ts * 0.88, py, ts * 0.12, ts);
-      } else {
-        ctx.fillRect(px, py, ts, ts * 0.12);
-        ctx.fillRect(px, py + ts * 0.88, ts, ts * 0.12);
-      }
+      this.tileSprite(ctx, 'open', x, y, th.floorPal, { rot: horiz ? 0 : Math.PI / 2 });
     }
   }
 
-  drawStairs(ctx, px, py) {
-    const ts = this.ts;
-    ctx.fillStyle = '#0c0a08';
-    ctx.fillRect(px + 2, py + 2, ts - 4, ts - 4);
-    for (let k = 0; k < 4; k++) {
-      ctx.fillStyle = shade('#ffd54f', -0.15 * k);
-      ctx.fillRect(px + 4 + k * ts * 0.08, py + 5 + k * ts * 0.22, ts - 8 - k * ts * 0.16, ts * 0.13);
-    }
-  }
-
-  drawTrap(ctx, t) {
-    const ts = this.ts, cx = t.x * ts + ts / 2, cy = t.y * ts + ts / 2;
-    if (t.type === 'spike') {
-      ctx.fillStyle = '#9aa4b2';
-      for (const [ox, oy] of [[-0.2, -0.15], [0.2, -0.15], [0, 0.18]]) {
-        ctx.beginPath();
-        ctx.moveTo(cx + ox * ts - ts * 0.1, cy + oy * ts + ts * 0.1);
-        ctx.lineTo(cx + ox * ts, cy + oy * ts - ts * 0.12);
-        ctx.lineTo(cx + ox * ts + ts * 0.1, cy + oy * ts + ts * 0.1);
-        ctx.fill();
-      }
-    } else if (t.type === 'alarm') {
-      circle(ctx, cx, cy, ts * 0.2, '#d29922');
-      circle(ctx, cx, cy + ts * 0.18, ts * 0.06, '#d29922');
-    } else {
-      ctx.strokeStyle = '#c792ea';
-      ctx.lineWidth = 3;
-      ctx.beginPath();
-      ctx.arc(cx, cy, ts * 0.28, 0, Math.PI * 2);
-      ctx.stroke();
-    }
+  shadow(ctx, cx, cy, r) {
+    ctx.fillStyle = 'rgba(0,0,0,0.35)';
+    ctx.beginPath();
+    ctx.ellipse(cx, cy, r, r * 0.35, 0, 0, Math.PI * 2);
+    ctx.fill();
   }
 
   drawItem(ctx, it, cx, cy, ts) {
-    const s = ts * 0.32;
-    const bob = Math.sin(this.time * 3 + cx * 0.1) * ts * 0.03;
-    cy += bob;
-    switch (it.kind) {
-      case 'gold':
-        circle(ctx, cx - s * 0.4, cy + s * 0.25, s * 0.38, '#c99a2e');
-        circle(ctx, cx + s * 0.35, cy + s * 0.3, s * 0.38, '#e0b13a');
-        circle(ctx, cx, cy - s * 0.2, s * 0.42, '#ffd54f');
-        break;
-      case 'key':
-        ctx.strokeStyle = '#ffd54f';
-        ctx.lineWidth = Math.max(2, ts * 0.07);
-        ctx.beginPath();
-        ctx.arc(cx - s * 0.45, cy, s * 0.35, 0, Math.PI * 2);
-        ctx.moveTo(cx - s * 0.1, cy);
-        ctx.lineTo(cx + s * 0.9, cy);
-        ctx.lineTo(cx + s * 0.9, cy + s * 0.35);
-        ctx.moveTo(cx + s * 0.55, cy);
-        ctx.lineTo(cx + s * 0.55, cy + s * 0.3);
-        ctx.stroke();
-        break;
-      case 'potion':
-      case 'elixir': {
-        const col = CONSUMABLES[it.kind].color;
-        circle(ctx, cx, cy + s * 0.25, s * 0.62, col);
-        ctx.fillStyle = col;
-        ctx.fillRect(cx - s * 0.2, cy - s * 0.75, s * 0.4, s * 0.6);
-        ctx.fillStyle = '#c9b08a';
-        ctx.fillRect(cx - s * 0.25, cy - s * 0.95, s * 0.5, s * 0.25);
-        circle(ctx, cx - s * 0.2, cy + s * 0.1, s * 0.15, 'rgba(255,255,255,0.6)');
-        break;
-      }
-      case 'fireball':
-      case 'teleport':
-      case 'mapping': {
-        const col = CONSUMABLES[it.kind].color;
-        fillRound(ctx, cx - s * 0.7, cy - s * 0.55, s * 1.4, s * 1.1, 3, '#efe3c2');
-        ctx.fillStyle = col;
-        ctx.fillRect(cx - s * 0.7, cy - s * 0.12, s * 1.4, s * 0.24);
-        circle(ctx, cx - s * 0.7, cy, s * 0.55, '#d8c8a0');
-        circle(ctx, cx + s * 0.7, cy, s * 0.55, '#d8c8a0');
-        break;
-      }
-      case 'weapon': {
-        ctx.save();
-        ctx.translate(cx, cy);
-        ctx.rotate(-Math.PI / 4);
-        if (it.affix) {
-          ctx.shadowColor = it.affix === 'flaming' ? '#ff7043' : it.affix === 'vampiric' ? '#e06c75' : '#4dd0e1';
-          ctx.shadowBlur = 10;
-        }
-        ctx.fillStyle = '#d8dee9';
-        ctx.fillRect(-s * 0.12, -s * 1.1, s * 0.24, s * 1.5);
-        ctx.fillStyle = '#a8842c';
-        ctx.fillRect(-s * 0.45, s * 0.35, s * 0.9, s * 0.16);
-        ctx.fillStyle = '#6b4a2b';
-        ctx.fillRect(-s * 0.1, s * 0.5, s * 0.2, s * 0.5);
-        ctx.restore();
-        break;
-      }
-      case 'armor': {
-        const col = it.affix ? '#81c784' : '#8fa1b3';
-        ctx.fillStyle = col;
-        ctx.beginPath();
-        ctx.moveTo(cx - s * 0.8, cy - s * 0.7);
-        ctx.lineTo(cx + s * 0.8, cy - s * 0.7);
-        ctx.lineTo(cx + s * 0.7, cy + s * 0.2);
-        ctx.lineTo(cx, cy + s * 0.9);
-        ctx.lineTo(cx - s * 0.7, cy + s * 0.2);
-        ctx.closePath();
-        ctx.fill();
-        ctx.fillStyle = shade(col, -0.3);
-        ctx.fillRect(cx - s * 0.08, cy - s * 0.6, s * 0.16, s * 1.3);
-        break;
-      }
-      default:
-        circle(ctx, cx, cy, s * 0.5, '#fff');
-    }
-  }
-
-  drawMerchant(ctx, cx, cy) {
-    const ts = this.ts;
-    circle(ctx, cx, cy + ts * 0.05, ts * 0.4, '#6d3fa0');
-    circle(ctx, cx, cy - ts * 0.12, ts * 0.22, '#e9c9a8');
-    text(ctx, '$', cx, cy + ts * 0.22, { size: ts * 0.32, color: '#ffd54f' });
-  }
-
-  drawMonster(ctx, m, cx, cy, flash) {
-    const ts = this.ts;
-    const r = ts * (m.boss ? 0.48 : 0.36);
-    const breathe = m.awake ? Math.sin(this.time * 6 + m.uid) * ts * 0.02 : 0;
-    ctx.globalAlpha = 0.35;
-    circle(ctx, cx, cy + r * 0.85, r * 0.8, '#000');
-    ctx.globalAlpha = 1;
-    circle(ctx, cx, cy + breathe, r, shade(m.color, -0.25));
-    circle(ctx, cx, cy + breathe - r * 0.08, r * 0.86, m.color);
-    if (flash > 0) {
-      ctx.globalAlpha = Math.min(1, flash * 6);
-      circle(ctx, cx, cy, r, '#ffffff');
+    const bob = Math.sin(this.time * 3 + cx * 0.1) * ts * 0.04;
+    this.shadow(ctx, cx, cy + ts * 0.3, ts * 0.22);
+    if (it.affix) {
+      // magic items shimmer
+      ctx.globalAlpha = 0.25 + 0.15 * Math.sin(this.time * 4 + cx);
+      circle(ctx, cx, cy + bob, ts * 0.4, '#4dd0e1');
       ctx.globalAlpha = 1;
     }
-    text(ctx, m.ch, cx, cy + breathe, { size: r * 1.15, color: '#111418', weight: '900' });
+    const pal = itemPalette(it);
+    drawSprite(ctx, itemSprite(it), cx, cy + bob - ts * 0.04, ts * 0.8, { pal, cacheKey: pal ? `${it.kind}|${it.base || ''}` : '' });
+  }
+
+  drawMonster(ctx, m, cx, cy, v) {
+    const ts = this.ts;
+    const scale = m.type === 'dragon' ? 1.6 : m.boss ? 1.3 : 1;
+    const size = ts * scale;
+    const key = `m_${m.type}`;
+    const frame = m.awake ? Math.floor(this.time * 2.5 + m.uid * 0.37) % 2 : 0;
+    const y = cy - (size - ts) / 2;
+    this.shadow(ctx, cx, cy + ts * 0.38, ts * 0.3 * scale);
+    blit(ctx, baked(key, { frame }), cx, y, size, { flip: v.face < 0 });
+    if (v.flash > 0) blit(ctx, baked(key, { frame, silhouette: '#ffffff' }), cx, y, size, { flip: v.face < 0, alpha: Math.min(1, v.flash * 6) });
     if (!m.awake) {
       const z = (this.time * 0.8 + m.uid * 0.3) % 1;
       ctx.globalAlpha = 1 - z;
-      text(ctx, 'z', cx + r * 0.7, cy - r - z * ts * 0.4, { size: ts * 0.3, color: '#c9d1d9' });
+      text(ctx, 'z', cx + ts * 0.3, cy - ts * 0.45 - z * ts * 0.4, { size: ts * 0.3, color: '#c9d1d9' });
       ctx.globalAlpha = 1;
     }
     if (m.charge || m.breath) {
-      text(ctx, '!', cx, cy - r - ts * 0.18, { size: ts * 0.5, color: '#ff5555', weight: '900' });
+      text(ctx, '!', cx, y - size * 0.5 - ts * 0.08, { size: ts * 0.5, color: '#ff5555', weight: '900' });
     }
-    if (m.hp < m.maxhp) bar(ctx, cx - ts * 0.4, cy - r - ts * 0.14, ts * 0.8, Math.max(3, ts * 0.08), m.hp / m.maxhp, m.boss ? '#ff5555' : '#e06c75');
+    if (m.hp < m.maxhp) bar(ctx, cx - ts * 0.4, y - size * 0.5 - ts * 0.02, ts * 0.8, Math.max(3, ts * 0.08), m.hp / m.maxhp, m.boss ? '#ff5555' : '#e06c75');
+  }
+
+  heroArt(g, silhouette = null, frame = 0) {
+    const p = g.p;
+    return heroCanvas(g.cls, {
+      armor: p.armor ? p.armor.base : null,
+      weapon: p.weapon ? p.weapon.base : null,
+      bow: !!p.ranged,
+      frame,
+      silhouette,
+    });
   }
 
   drawPlayer(ctx, g, cx, cy) {
-    const ts = this.ts, c = CLASSES[g.cls];
-    const r = ts * 0.38;
-    ctx.globalAlpha = 0.35;
-    circle(ctx, cx, cy + r * 0.85, r * 0.8, '#000');
-    ctx.globalAlpha = 1;
+    const ts = this.ts;
+    this.shadow(ctx, cx, cy + ts * 0.38, ts * 0.3);
     if (g.p.empowered) {
-      ctx.globalAlpha = 0.5 + 0.3 * Math.sin(this.time * 8);
-      circle(ctx, cx, cy, r * 1.35, '#81c784');
+      ctx.globalAlpha = 0.35 + 0.2 * Math.sin(this.time * 8);
+      circle(ctx, cx, cy, ts * 0.55, '#81c784');
       ctx.globalAlpha = 1;
     }
-    circle(ctx, cx, cy, r + 2, '#ffffff');
-    circle(ctx, cx, cy, r, c.color);
-    if (this.pv.flash > 0) {
-      ctx.globalAlpha = Math.min(1, this.pv.flash * 5);
-      circle(ctx, cx, cy, r, '#ff3333');
-      ctx.globalAlpha = 1;
-    }
-    text(ctx, '@', cx, cy + 1, { size: r * 1.2, color: '#0d1117', weight: '900' });
+    const frame = Math.floor(this.time * 2) % 2;
+    const flip = this.pv.face < 0;
+    blit(ctx, this.heroArt(g, null, frame), cx, cy, ts, { flip });
+    if (this.pv.flash > 0) blit(ctx, this.heroArt(g, '#ff3333', frame), cx, cy, ts, { flip, alpha: Math.min(1, this.pv.flash * 4) });
+  }
+
+  /** Long-press info card at the top of the screen. */
+  drawInfo(ctx, w) {
+    const inf = this.info;
+    const a = Math.min(1, inf.t * 4);
+    const bw = Math.min(460, w - 24), bh = 74, x = (w - bw) / 2, y = 84;
+    ctx.globalAlpha = a;
+    fillRound(ctx, x, y, bw, bh, 12, 'rgba(13,17,23,0.92)');
+    ctx.strokeStyle = inf.color || '#30363d';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(x + 1, y + 1, bw - 2, bh - 2);
+    if (inf.canvas) blit(ctx, inf.canvas, x + 40, y + bh / 2, 56, { flip: false });
+    const tx = inf.canvas ? x + 78 : x + 14;
+    text(ctx, inf.title, tx, y + 22, { size: 16, color: inf.color || '#e6edf3', align: 'left' });
+    text(ctx, inf.text, tx, y + 48, { size: 13, color: '#c9d1d9', align: 'left', weight: '500' });
+    ctx.globalAlpha = 1;
   }
 
   drawHud(ctx, g, w, h) {
@@ -995,7 +948,7 @@ class DungeonView {
       const list = el('div', { class: 'choices' },
         el('div', { style: { textAlign: 'center', color: '#ffd54f', fontWeight: '700' } }, `Your gold: $${g.p.gold}   Bag ${g.p.bag.length}/${BAG_SIZE}`),
         ...g.merchant.stock.map((s, i) => el('button', {
-          class: `choice ${s.item.affix ? 'rare' : ''}`,
+          class: `choice row ${s.item.affix ? 'rare' : ''}`,
           disabled: s.sold || g.p.gold < s.price || g.p.bag.length >= BAG_SIZE,
           onclick: () => {
             g.buy(i);
@@ -1003,7 +956,7 @@ class DungeonView {
             this.refreshControls();
             render();
           },
-        }, el('b', {}, `${itemName(s.item)}  ${s.sold ? '(sold)' : `$${s.price}`}`), itemDesc(s.item))));
+        }, itemIcon(s.item), el('div', {}, el('b', {}, `${itemName(s.item)}  ${s.sold ? '(sold)' : `$${s.price}`}`), itemDesc(s.item)))));
       body.replaceChildren(list);
     };
     const body = el('div');
@@ -1017,8 +970,9 @@ class DungeonView {
     const body = el('div');
     const render = () => {
       const rows = [];
-      const gear = (label, it) => el('div', { class: 'choice', style: { cursor: 'default' } },
-        el('b', {}, `${label}: ${it ? itemName(it) : 'none'}`), it ? itemDesc(it) : '');
+      const gear = (label, it) => el('div', { class: 'choice row', style: { cursor: 'default' } },
+        it ? itemIcon(it, 36) : el('div', { style: { width: '36px' } }),
+        el('div', {}, el('b', {}, `${label}: ${it ? itemName(it) : 'none'}`), it ? itemDesc(it) : ''));
       rows.push(gear('Weapon', p.weapon), gear('Armor', p.armor));
       rows.push(el('div', { style: { color: '#8b949e', fontSize: '13px', margin: '2px 0 6px' } },
         `Attack ${g.atk()} · Defense ${g.def()} · Crit ${Math.round(g.critChance() * 100)}% · Dodge ${Math.round(g.dodgeChance() * 100)}% · Regen 1 HP / ${g.regenEvery()} turns · Turn ${g.turn}`));
@@ -1030,7 +984,8 @@ class DungeonView {
         let cmp = '';
         if (it.kind === 'weapon') cmp = ` (${it.atk >= (p.weapon ? p.weapon.atk : 0) ? '▲' : '▼'} vs ${p.weapon ? p.weapon.atk : 0})`;
         if (it.kind === 'armor') cmp = ` (${it.def >= (p.armor ? p.armor.def : 0) ? '▲' : '▼'} vs ${p.armor ? p.armor.def : 0})`;
-        rows.push(el('div', { class: `choice ${it.affix ? 'rare' : ''}`, style: { display: 'flex', alignItems: 'center', gap: '8px' } },
+        rows.push(el('div', { class: `choice row ${it.affix ? 'rare' : ''}` },
+          itemIcon(it, 36),
           el('div', { style: { flex: '1' } }, el('b', {}, itemName(it)), itemDesc(it) + cmp),
           el('button', {
             class: 'btn good',

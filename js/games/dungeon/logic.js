@@ -418,7 +418,7 @@ export class Dungeon {
     const hp = Math.round(b.hp * (1 + 0.15 * over));
     const bonus = Math.floor(over / 2.5);
     return {
-      uid: this.uid++, type, name: b.name, ch: b.ch, color: b.color, hp, maxhp: hp,
+      uid: this.uid++, type, name: b.name, color: b.color, hp, maxhp: hp,
       lo: b.lo + bonus, hi: b.hi + bonus, xp: b.xp, ai: b.ai, range: b.range || 0,
       boss: !!b.boss, fire: !!b.fire, regen: b.regen || 0,
       x, y, awake: b.boss ? false : this.rng.chance(0.4), charge: false, breath: false, cd: b.ai === 'summoner' ? 3 : 2,
@@ -611,7 +611,7 @@ export class Dungeon {
     vis.sort((a2, b2) => Math.hypot(a2.x - p.x, a2.y - p.y) - Math.hypot(b2.x - p.x, b2.y - p.y));
     const target = vis[0];
     const dmg = 4 + Math.floor(p.lvl * 1.5) + this.rng.int(0, 3) + Math.floor(this.atk() / 2);
-    this.emit({ t: 'bolt', x0: p.x, y0: p.y, x1: target.x, y1: target.y, color: '#ff9e64' });
+    this.emit({ t: 'bolt', kind: 'fire', x0: p.x, y0: p.y, x1: target.x, y1: target.y, color: '#ff9e64' });
     this.damageMonster(target, dmg, { verb: 'Your firebolt hits' });
     p.cd = this.abilityCooldown();
     this.endTurn();
@@ -787,7 +787,7 @@ export class Dungeon {
     if (i < 0) return;
     this.monsters.splice(i, 1);
     p.kills++;
-    this.emit({ t: 'kill', uid: m.uid, x: m.x, y: m.y, color: m.color, boss: m.boss });
+    this.emit({ t: 'kill', uid: m.uid, type: m.type, x: m.x, y: m.y, color: m.color, boss: m.boss });
     this.say(`You slay the ${m.name}! (+${m.xp} xp)`, '#81c784');
     if (this.rng.chance(m.boss ? 1 : 0.3)) {
       const g = Math.round((this.rng.int(2, 6) + this.floor) * (m.boss ? 8 : 1) * p.goldMul);
@@ -1157,7 +1157,7 @@ export class Dungeon {
 
   monsterShoot(m) {
     const p = this.p;
-    this.emit({ t: 'bolt', x0: m.x, y0: m.y, x1: p.x, y1: p.y, color: m.fire ? '#ff7043' : '#e5e9f0' });
+    this.emit({ t: 'bolt', kind: m.fire ? 'fire' : 'arrow', x0: m.x, y0: m.y, x1: p.x, y1: p.y, color: m.fire ? '#ff7043' : '#e5e9f0' });
     if (this.rng.chance(this.dodgeChance() + 0.2)) {
       this.say(`The ${m.name}'s ${m.fire ? 'fire' : 'arrow'} misses.`);
       this.emit({ t: 'miss' });

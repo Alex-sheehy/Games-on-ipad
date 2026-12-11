@@ -8,9 +8,21 @@ export const FOV_RADIUS = 7;
 export const T = { WALL: 0, FLOOR: 1, DOOR: 2, OPEN: 3, LOCKED: 4, LAVA: 5 };
 
 export const THEMES = [
-  { name: 'Crypt', wall: '#4a5263', wallTop: '#6a7488', floor: '#26231f', floor2: '#2b2823', dot: '#3a352d' },
-  { name: 'Caves', wall: '#5e4634', wallTop: '#7f6049', floor: '#29211a', floor2: '#2e251d', dot: '#3f3326' },
-  { name: 'Inferno', wall: '#552626', wallTop: '#7a3636', floor: '#271917', floor2: '#2d1d1a', dot: '#3d2621' },
+  {
+    name: 'Crypt', wall: '#4a5263', wallTop: '#6a7488', floor: '#26231f', floor2: '#2b2823', dot: '#3a352d',
+    wallPal: { 1: '#1c1e26', 2: '#3d4352', 3: '#586174', 4: '#76819a' },
+    floorPal: { 1: '#24221d', 2: '#35322c', 3: '#454037', 4: '#575044' },
+  },
+  {
+    name: 'Caves', wall: '#5e4634', wallTop: '#7f6049', floor: '#29211a', floor2: '#2e251d', dot: '#3f3326',
+    wallPal: { 1: '#22170f', 2: '#5e4634', 3: '#7f6049', 4: '#9c7a5e' },
+    floorPal: { 1: '#251c14', 2: '#3a2f24', 3: '#4c3e2f', 4: '#5d4c3a' },
+  },
+  {
+    name: 'Inferno', wall: '#552626', wallTop: '#7a3636', floor: '#271917', floor2: '#2d1d1a', dot: '#3d2621',
+    wallPal: { 1: '#200c0c', 2: '#552626', 3: '#7a3636', 4: '#9a4a40' },
+    floorPal: { 1: '#221412', 2: '#382421', 3: '#4a302a', 4: '#5c3b33' },
+  },
 ];
 
 export function themeFor(floor) {
@@ -19,21 +31,21 @@ export function themeFor(floor) {
 
 // ai: melee | erratic | coward | ranged | slow | fast | heavy | summoner | dragon
 export const MONSTERS = {
-  rat: { name: 'rat', ch: 'r', color: '#b0a090', hp: 4, lo: 1, hi: 2, xp: 3, from: 1, to: 3, ai: 'melee' },
-  bat: { name: 'bat', ch: 'b', color: '#c792ea', hp: 5, lo: 1, hi: 3, xp: 4, from: 1, to: 4, ai: 'erratic' },
-  goblin: { name: 'goblin', ch: 'g', color: '#7bd88f', hp: 8, lo: 2, hi: 4, xp: 6, from: 2, to: 5, ai: 'coward' },
-  archer: { name: 'skeleton archer', ch: 'a', color: '#e5e9f0', hp: 9, lo: 2, hi: 4, xp: 9, from: 3, to: 7, ai: 'ranged', range: 5 },
-  slime: { name: 'slime', ch: 'j', color: '#9ccc65', hp: 16, lo: 2, hi: 5, xp: 8, from: 3, to: 6, ai: 'slow' },
-  orc: { name: 'orc', ch: 'O', color: '#ff9e64', hp: 18, lo: 4, hi: 7, xp: 14, from: 4, to: 8, ai: 'melee' },
-  ogre: { name: 'ogre', ch: 'G', color: '#d4a373', hp: 32, lo: 5, hi: 8, xp: 24, from: 6, to: 10, ai: 'heavy' },
-  troll: { name: 'troll', ch: 'T', color: '#e06c75', hp: 28, lo: 5, hi: 8, xp: 22, from: 6, to: 10, ai: 'melee', regen: 1 },
-  wraith: { name: 'wraith', ch: 'W', color: '#8fa1ff', hp: 22, lo: 6, hi: 10, xp: 30, from: 7, to: 10, ai: 'fast' },
-  imp: { name: 'fire imp', ch: 'i', color: '#ff7043', hp: 14, lo: 4, hi: 7, xp: 18, from: 8, to: 10, ai: 'ranged', range: 4, fire: true },
+  rat: { name: 'rat', color: '#b0a090', hp: 4, lo: 1, hi: 2, xp: 3, from: 1, to: 3, ai: 'melee' },
+  bat: { name: 'bat', color: '#c792ea', hp: 5, lo: 1, hi: 3, xp: 4, from: 1, to: 4, ai: 'erratic' },
+  goblin: { name: 'goblin', color: '#7bd88f', hp: 8, lo: 2, hi: 4, xp: 6, from: 2, to: 5, ai: 'coward' },
+  archer: { name: 'skeleton archer', color: '#e5e9f0', hp: 9, lo: 2, hi: 4, xp: 9, from: 3, to: 7, ai: 'ranged', range: 5 },
+  slime: { name: 'slime', color: '#9ccc65', hp: 16, lo: 2, hi: 5, xp: 8, from: 3, to: 6, ai: 'slow' },
+  orc: { name: 'orc', color: '#ff9e64', hp: 18, lo: 4, hi: 7, xp: 14, from: 4, to: 8, ai: 'melee' },
+  ogre: { name: 'ogre', color: '#d4a373', hp: 32, lo: 5, hi: 8, xp: 24, from: 6, to: 10, ai: 'heavy' },
+  troll: { name: 'troll', color: '#e06c75', hp: 28, lo: 5, hi: 8, xp: 22, from: 6, to: 10, ai: 'melee', regen: 1 },
+  wraith: { name: 'wraith', color: '#8fa1ff', hp: 22, lo: 6, hi: 10, xp: 30, from: 7, to: 10, ai: 'fast' },
+  imp: { name: 'fire imp', color: '#ff7043', hp: 14, lo: 4, hi: 7, xp: 18, from: 8, to: 10, ai: 'ranged', range: 4, fire: true },
 };
 
 export const BOSSES = {
-  king: { name: 'Goblin King', ch: 'K', color: '#ffd54f', hp: 70, lo: 5, hi: 9, xp: 60, ai: 'summoner', boss: true },
-  dragon: { name: 'Dragon', ch: 'D', color: '#ff5555', hp: 160, lo: 8, hi: 13, xp: 150, ai: 'dragon', boss: true, fire: true },
+  king: { name: 'Goblin King', color: '#ffd54f', hp: 70, lo: 5, hi: 9, xp: 60, ai: 'summoner', boss: true },
+  dragon: { name: 'Dragon', color: '#ff5555', hp: 160, lo: 8, hi: 13, xp: 150, ai: 'dragon', boss: true, fire: true },
 };
 
 export const WEAPONS = [

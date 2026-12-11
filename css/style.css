@@ -366,3 +366,8 @@ button {
 /* offline status under the menu */
 .hint.offline { margin-top: 4px; }
 .hint.offline.ok { color: #81c784; }
+
+/* pixel-art sprites in panels */
+.sprite-icon { image-rendering: pixelated; image-rendering: crisp-edges; flex: none; }
+.choice.row { display: flex; align-items: center; gap: 10px; text-align: left; }
+.choice.row > div { flex: 1; }
