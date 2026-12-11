@@ -184,6 +184,12 @@ export class Dungeon {
     g.rng = new Rng(obj.rngS);
     delete g.rngS;
     g.events = [];
+    // fields added after v3 saves were first written
+    g.torches = g.torches || [];
+    g.features = g.features || [];
+    g.lore = g.lore || [];
+    g.p.poison = g.p.poison || 0;
+    g.p.buff = g.p.buff || null;
     g.updateFov();
     // closed the game while lying dead: wake up in town
     if (g.over) g.respawn();
@@ -229,6 +235,9 @@ export class Dungeon {
     this.pet = null;
     this.bounty = null;
     this.bountiesDone = 0;
+    this.torches = [];
+    this.features = [];
+    this.lore = [];
     this.p = {
       x: 0, y: 0, hp: c.hp, maxhp: c.hp, lvl: 1, xp: 0,
       baseAtk: c.atk, baseDef: c.def, crit: c.crit, dodge: c.dodge,
@@ -243,7 +252,7 @@ export class Dungeon {
       cd: 0, empowered: false, perks: {},
       potMul: 1, regenEvery: 10, goldMul: 1, killHeal: 0, cdBonus: 0,
       bagBonus: 0, spellBonus: 0, bowBonus: 0, rangeBonus: 0,
-      freeBlink: false, aegisUsed: false,
+      freeBlink: false, aegisUsed: false, poison: 0, buff: null,
     };
     if (cls === 'mage') this.p.bag.push({ kind: 'mana' });
     for (const [id, lvl] of Object.entries(opts.trained || {})) {
@@ -285,6 +294,8 @@ export class Dungeon {
     this.traps = [];
     this.merchant = null;
     this.stairs = null;
+    this.torches = [];
+    this.features = [];
     this.p.x = TOWN_SPAWN.x;
     this.p.y = TOWN_SPAWN.y;
     this.p.aegisUsed = false;
@@ -761,6 +772,17 @@ export class Dungeon {
     const startRoom = 0;
     const start = { x: rooms[0].cx, y: rooms[0].cy };
     const reach = (blocked) => bfs(tiles, start.x, start.y, (t) => t !== T.WALL && t !== T.LOCKED && !(blocked && blocked(t)));
+
+    // stone pillars in big rooms: cover from archers, and less boxy rooms
+    const reachable = (d) => rooms.filter((rm) => d[idx(rm.cx, rm.cy)] >= 0).length;
+    const allRooms = reachable(reach());
+    rooms.forEach((rm, i) => {
+      if (i === startRoom || rm.w < 8 || rm.h < 5 || !r.chance(0.55)) return;
+      const spots = [[rm.x + 2, rm.y + 1], [rm.x + rm.w - 3, rm.y + 1], [rm.x + 2, rm.y + rm.h - 2], [rm.x + rm.w - 3, rm.y + rm.h - 2]]
+        .filter(([x, y]) => tiles[idx(x, y)] === T.FLOOR);
+      for (const [x, y] of spots) tiles[idx(x, y)] = T.WALL;
+      if (reachable(reach()) < allRooms) for (const [x, y] of spots) tiles[idx(x, y)] = T.FLOOR;
+    });
     let dist = reach();
     let stairsRoom = 1;
     rooms.forEach((rm, i) => {
@@ -825,6 +847,17 @@ export class Dungeon {
     }
 
     this.tiles = tiles;
+    // wall torches: on the top wall of most rooms, where the wall shows its face
+    this.torches = [];
+    rooms.forEach((rm, i) => {
+      if (i !== startRoom && !r.chance(0.65)) return;
+      const spots = [];
+      for (let x = rm.x; x < rm.x + rm.w; x++) {
+        const y = rm.y - 1;
+        if (y > 0 && tiles[idx(x, y)] === T.WALL && tiles[idx(x, y + 1)] === T.FLOOR) spots.push({ x, y });
+      }
+      if (spots.length) this.torches.push(r.pick(spots));
+    });
     this.explored = new Array(W * H).fill(0);
     this.p.x = start.x;
     this.p.y = start.y;

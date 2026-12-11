@@ -89,6 +89,9 @@ class DungeonView {
     this.shots = [];
     this.beams = [];
     this.ghosts = [];
+    this.coins = [];
+    this.glows = [];
+    this.hitstop = 0;
     this.auto = null;
     this.autoT = 0;
     this.aim = null;
@@ -633,7 +636,10 @@ class DungeonView {
           this.fx.text(c.x, c.y - ts * 0.3, e.crit ? `${e.dmg}!` : `${e.dmg}`, e.crit ? '#ffd54f' : '#ffffff', { size: e.crit ? 22 : 17 });
           this.fx.burst(c.x, c.y, { n: e.crit ? 14 : 7, color: '#d23c3c', speed: ts * 3, life: 0.4, size: 3 });
           A.play('hit');
-          if (e.crit) this.fx.shake(3, 0.12);
+          if (e.crit) {
+            this.fx.shake(3, 0.12);
+            this.hitstop = Math.max(this.hitstop, 0.06);
+          }
           break;
         }
         case 'mmiss': {
@@ -649,6 +655,7 @@ class DungeonView {
           this.ghosts.push({ x: e.x, y: e.y, key, size: ts * (e.type === 'dragon' ? 1.6 : e.boss ? 1.3 : 1), flip: v ? v.face < 0 : false, t: 0.4 });
           this.vis.delete(e.uid);
           if (e.boss) this.fx.shake(10, 0.5);
+          this.hitstop = Math.max(this.hitstop, e.boss ? 0.25 : 0.05);
           break;
         }
         case 'hurt': {
@@ -789,6 +796,9 @@ class DungeonView {
           const c = at(e.x, e.y);
           this.fx.text(c.x, c.y - ts * 0.5, `+${e.n}$`, '#ffd54f', { size: 15 });
           A.play('coin');
+          // a few coins fly up to the gold counter
+          const sx = c.x - this.cam.x + this.host.w / 2, sy = c.y - this.cam.y + this.host.h / 2;
+          for (let k = 0; k < Math.min(6, Math.ceil(e.n / 8)); k++) this.coins.push({ sx: sx + (Math.random() - 0.5) * ts * 0.5, sy, t: -k * 0.06, dur: 0.6 });
           break;
         }
         case 'pickup':
@@ -943,10 +953,26 @@ class DungeonView {
 
   // ---------------------------------------------------------------- update / render
   update(dt) {
+    const real = dt;
+    // hit-stop: the world almost freezes for a moment on big hits
+    if (this.hitstop > 0) {
+      this.hitstop -= dt;
+      dt *= 0.12;
+    }
     this.time += dt;
     this.fx.update(dt);
     const g = this.g;
     if (!g) return;
+    this.goldPulse = Math.max(0, (this.goldPulse || 0) - real);
+    for (const c of this.coins) {
+      c.t += real;
+      if (c.t >= c.dur) {
+        c.done = true;
+        this.goldPulse = 0.3;
+      }
+    }
+    this.coins = this.coins.filter((c) => !c.done);
+    this.ambient(g, dt);
     const k = smooth(22, dt), kb = smooth(14, dt);
     const ts = this.ts;
     for (const m of g.monsters) {
@@ -1044,12 +1070,16 @@ class DungeonView {
     const x1 = Math.min(W - 1, Math.ceil((this.cam.x + w / 2) / ts) + 1);
     const y1 = Math.min(H - 1, Math.ceil((this.cam.y + h / 2) / ts) + 1);
 
+    this.glows = [];
     for (let y = y0; y <= y1; y++) {
       for (let x = x0; x <= x1; x++) {
         const i = idx(x, y);
         if (!g.explored[i]) continue;
         this.drawTile(ctx, g, th, x, y, g.tiles[i]);
       }
+    }
+    for (const t of g.torches || []) {
+      if (g.explored[idx(t.x, t.y)]) drawSprite(ctx, 'torch', t.x * ts + ts / 2, t.y * ts + ts / 2, ts, { frame: Math.floor(this.time * 6 + t.x) % 2 });
     }
 
     // stairs, traps, items, merchant (on explored tiles)
@@ -1065,19 +1095,22 @@ class DungeonView {
     }
     if (g.inTown) this.drawTownFolk(ctx, g, frame);
 
-    // fog over remembered tiles; visible tiles fade with distance from the hero
+    // darkness: remembered tiles stay dim; seen tiles are lit by the hero's lamp, torches and lava
     const px = this.pv.x, py = this.pv.y;
-    const R = g.fovRadius();
+    const R = g.fovRadius() * (1 + 0.03 * Math.sin(this.time * 7.1));
+    const light = this.lightMap(g);
+    const tflick = 0.92 + 0.08 * Math.sin(this.time * 9.3);
     for (let y = y0; y <= y1; y++) {
       if (g.inTown) break;
       for (let x = x0; x <= x1; x++) {
         const i = idx(x, y);
         if (!g.explored[i]) continue;
         let a;
-        if (!g.seen.has(i)) a = 0.62;
+        if (!g.seen.has(i)) a = 0.66 - light[i] * 0.2;
         else {
           const d = Math.hypot(x - px, y - py);
-          a = clamp((d - 2.5) / (R + 1), 0, 1) * 0.42;
+          const lamp = clamp(1 - (d - 2) / (R + 0.5), 0, 1);
+          a = (1 - Math.max(lamp, light[i] * tflick)) * 0.6;
         }
         if (a > 0.01) {
           ctx.fillStyle = `rgba(4,5,9,${a})`;
@@ -1085,6 +1118,7 @@ class DungeonView {
         }
       }
     }
+    if (!g.inTown) this.drawGlows(ctx, g);
 
     if (this.marker) {
       const m = this.marker;
@@ -1106,11 +1140,11 @@ class DungeonView {
     for (const m of g.monsters) {
       if (!g.seen.has(idx(m.x, m.y))) continue;
       const v = this.vis.get(m.uid) || { x: m.x, y: m.y, bx: 0, by: 0, flash: 0, face: 1 };
-      this.drawMonster(ctx, m, (v.x + v.bx) * ts + ts / 2, (v.y + v.by) * ts + ts / 2, v);
+      this.drawMonster(ctx, m, (v.x + v.bx) * ts + ts / 2, (v.y + v.by) * ts + ts / 2 - this.hop(v, m), v);
     }
-    if (this.petv && g.pet && !g.pet.ko) this.drawPet(ctx, g, (this.petv.x + this.petv.bx) * ts + ts / 2, (this.petv.y + this.petv.by) * ts + ts / 2);
+    if (this.petv && g.pet && !g.pet.ko) this.drawPet(ctx, g, (this.petv.x + this.petv.bx) * ts + ts / 2, (this.petv.y + this.petv.by) * ts + ts / 2 - this.hop(this.petv, g.pet));
     if (g.inTown) this.drawMarkers(ctx, g);
-    this.drawPlayer(ctx, g, (this.pv.x + this.pv.bx) * ts + ts / 2, (this.pv.y + this.pv.by) * ts + ts / 2);
+    this.drawPlayer(ctx, g, (this.pv.x + this.pv.bx) * ts + ts / 2, (this.pv.y + this.pv.by) * ts + ts / 2 - this.hop(this.pv, g.p));
 
     for (const s of this.shots) {
       const t = Math.min(1, s.t / s.dur);
@@ -1134,6 +1168,15 @@ class DungeonView {
     this.fx.draw(ctx);
     ctx.restore();
 
+    if (!g.inTown) {
+      // vignette: the edges of the screen sink into the dark
+      const vg = ctx.createRadialGradient(w / 2, h / 2, Math.min(w, h) * 0.35, w / 2, h / 2, Math.hypot(w, h) * 0.55);
+      vg.addColorStop(0, 'rgba(0,0,0,0)');
+      vg.addColorStop(1, 'rgba(0,0,0,0.5)');
+      ctx.fillStyle = vg;
+      ctx.fillRect(0, 0, w, h);
+    }
+    this.drawCoins(ctx);
     this.drawHud(ctx, g, w, h);
     if (this.info) this.drawInfo(ctx, w);
   }
@@ -1251,6 +1294,7 @@ class DungeonView {
     const hsh = ((x * 73856093) ^ (y * 19349663)) >>> 0;
     const v = hsh % 20;
     this.tileSprite(ctx, v < 13 ? 'floor' : v < 19 ? 'floor2' : 'floor3', x, y, th.floorPal);
+    if (t === T.FLOOR) this.drawDecor(ctx, g, x, y, hsh);
     if (t === T.LAVA) {
       this.tileSprite(ctx, 'lava', x, y, th.floorPal, { frame: Math.floor(this.time * 1.6 + (x + y) * 0.37) % 2 });
     } else if (t === T.DOOR || t === T.LOCKED) {
@@ -1268,6 +1312,105 @@ class DungeonView {
       }
       drawSprite(ctx, 'waystone', x * ts + ts / 2, y * ts + ts / 2, ts, { pal: { c: lit ? '#ffe08a' : '#5fd6e8' }, cacheKey: lit ? 'lit' : 'dim' });
     }
+  }
+
+  /** Bones, webs, moss and ash: picked from the tile's hash, so they cost nothing to save. */
+  drawDecor(ctx, g, x, y, hsh) {
+    const ts = this.ts, cx = x * ts + ts / 2, cy = y * ts + ts / 2;
+    const wallAt = (dx, dy) => g.tile(x + dx, y + dy) === T.WALL;
+    const d = (hsh >>> 9) % 100, flip = (hsh >>> 3) % 2 === 0;
+    const theme = themeFor(g.floor);
+    if (theme === 0 && wallAt(0, -1) && (wallAt(-1, 0) || wallAt(1, 0)) && d < 45) {
+      // cobwebs hang in the top corners of crypt rooms
+      drawSprite(ctx, 'web', cx, cy, ts, { flip: !wallAt(-1, 0) });
+      return;
+    }
+    let key = null;
+    if (theme === 0) key = d < 3 ? 'bones' : d < 5 ? 'skull' : d < 9 ? 'crack' : null;
+    else if (theme === 1) key = d < 6 ? 'moss' : d < 9 ? 'shroom' : d < 12 ? 'crack' : d < 13 ? 'bones' : null;
+    else key = d < 7 ? 'ash' : d < 10 ? 'crack' : d < 11 ? 'skull' : null;
+    if (!key) return;
+    if (key === 'crack') this.tileSprite(ctx, 'crack', x, y, this.theme.floorPal, { flip });
+    else drawSprite(ctx, key, cx, cy, ts, { flip });
+    if (key === 'shroom') this.glows.push({ x: cx, y: cy + ts * 0.1, r: ts * 0.9, color: '95,214,232', a: 0.16 });
+  }
+
+  /** Light from torches and lava, per tile (0..1). Recomputed when the floor changes. */
+  lightMap(g) {
+    if (this.lightOf === g.tiles) return this.light;
+    const L = new Float32Array(W * H);
+    const shine = (ox, oy, rad, k) => {
+      for (let y = Math.max(0, Math.floor(oy - rad)); y <= Math.min(H - 1, Math.ceil(oy + rad)); y++) {
+        for (let x = Math.max(0, Math.floor(ox - rad)); x <= Math.min(W - 1, Math.ceil(ox + rad)); x++) {
+          const d = Math.hypot(x - ox, y - oy);
+          if (d > rad) continue;
+          if (g.tile(x, y) !== T.WALL && !g.los(ox, oy, x, y)) continue;
+          L[idx(x, y)] = Math.max(L[idx(x, y)], k * (1 - d / rad));
+        }
+      }
+    };
+    if (!g.inTown) {
+      for (const t of g.torches || []) shine(t.x, t.y + 1, 5.5, 1);
+      for (let i = 0; i < g.tiles.length; i++) if (g.tiles[i] === T.LAVA) shine(i % W, (i / W) | 0, 2.5, 0.7);
+    }
+    this.light = L;
+    this.lightOf = g.tiles;
+    return L;
+  }
+
+  /** Gold coins flying from where they were found to the HUD counter. */
+  drawCoins(ctx) {
+    const a = this.goldAnchor;
+    if (!a) return;
+    for (const c of this.coins) {
+      if (c.t < 0) continue;
+      const k = Math.min(1, c.t / c.dur), e = k * k * (3 - 2 * k);
+      const x = c.sx + (a.x - c.sx) * e, y = c.sy + (a.y - c.sy) * e - Math.sin(k * Math.PI) * 60;
+      drawSprite(ctx, 'gold', x, y, 22);
+    }
+  }
+
+  /** Mood particles for the floor's theme, near the hero. */
+  ambient(g, dt) {
+    if (g.inTown) return;
+    this.ambT = (this.ambT || 0) - dt;
+    if (this.ambT > 0) return;
+    const theme = themeFor(g.floor), ts = this.ts;
+    this.ambT = theme === 1 ? 0.35 : 0.12;
+    const R = g.fovRadius();
+    const x = Math.round(g.p.x + (Math.random() * 2 - 1) * R), y = Math.round(g.p.y + (Math.random() * 2 - 1) * R);
+    if (!g.seen.has(idx(x, y)) || g.tile(x, y) === T.WALL) return;
+    const cx = x * ts + Math.random() * ts, cy = y * ts + Math.random() * ts;
+    if (theme === 0) {
+      this.fx.parts.push({ x: cx, y: cy, vx: (Math.random() - 0.5) * ts * 0.3, vy: -ts * 0.1, life: 2.4, max: 2.4, size: 2, color: 'rgba(214,206,186,0.55)', gravity: 0, drag: 0 });
+    } else if (theme === 1) {
+      this.fx.parts.push({ x: cx, y: y * ts, vx: 0, vy: 0, life: 0.6, max: 0.6, size: Math.max(2, ts / 16), color: '#7fb8d8', gravity: ts * 7, drag: 0 });
+    } else {
+      this.fx.parts.push({ x: cx, y: cy, vx: (Math.random() - 0.5) * ts * 0.4, vy: -ts * (0.5 + Math.random() * 0.6), life: 1.6, max: 1.6, size: 2 + Math.random() * 2, color: Math.random() < 0.6 ? '#ff7043' : '#ffd54f', gravity: 0, drag: 0.3 });
+    }
+  }
+
+  /** Soft additive glows: torches, lava, glowing mushrooms, the hero's own lamp. */
+  drawGlows(ctx, g) {
+    const ts = this.ts;
+    const flick = 0.85 + 0.1 * Math.sin(this.time * 9.3) + 0.05 * Math.sin(this.time * 23.7);
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    const glow = (x, y, r, rgb, a) => {
+      const gr = ctx.createRadialGradient(x, y, 0, x, y, r);
+      gr.addColorStop(0, `rgba(${rgb},${a})`);
+      gr.addColorStop(1, `rgba(${rgb},0)`);
+      ctx.fillStyle = gr;
+      ctx.fillRect(x - r, y - r, r * 2, r * 2);
+    };
+    for (const t of g.torches || []) {
+      if (!g.explored[idx(t.x, t.y)]) continue;
+      glow(t.x * ts + ts / 2, t.y * ts + ts * 0.3, ts * 2.8 * flick, '255,150,60', 0.2 * flick);
+    }
+    for (const s of this.glows) glow(s.x, s.y, s.r, s.color, s.a);
+    const pc = this.world(this.pv.x, this.pv.y);
+    glow(pc.x, pc.y, ts * 3.2, '255,200,140', 0.06 * flick);
+    ctx.restore();
   }
 
   drawTownTile(ctx, g, x, y, t) {
@@ -1329,6 +1472,12 @@ class DungeonView {
     if (v.flash > 0) blit(ctx, baked(key, { frame, silhouette: '#ff3333' }), cx, cy, ts, { flip: v.face < 0, alpha: Math.min(1, v.flash * 4) });
     const st = g.petMax();
     if (g.pet.hp < st) bar(ctx, cx - ts * 0.35, cy - ts * 0.45, ts * 0.7, Math.max(3, ts * 0.07), g.pet.hp / st, '#81c784');
+  }
+
+  /** A little hop while a creature slides from one tile to the next. */
+  hop(v, at) {
+    const d = Math.min(1, Math.hypot(at.x - v.x, at.y - v.y));
+    return Math.sin(d * Math.PI) * this.ts * 0.1;
   }
 
   shadow(ctx, cx, cy, r) {
@@ -1432,7 +1581,14 @@ class DungeonView {
     const keys = p.keys ? `  🔑${p.keys}` : '';
     const arrows = p.ranged || p.arrows ? ` · 🏹${p.arrows}` : '';
     const where = g.inTown ? TOWN_NAME : `F${g.floor}/${MAX_FLOOR} ${g.theme().name}`;
-    text(ctx, `${where} · Lv ${p.lvl} · ⚔${g.atk()} 🛡${g.def()} · $${p.gold}${arrows}${keys}`, pad, pad + 56, { size: 13, color: '#e6edf3', align: 'left', weight: '600' });
+    const prefix = `${where} · Lv ${p.lvl} · ⚔${g.atk()} 🛡${g.def()} · `;
+    text(ctx, `${prefix}$${p.gold}${arrows}${keys}`, pad, pad + 56, { size: 13, color: '#e6edf3', align: 'left', weight: '600' });
+    this.goldAnchor = { x: pad + ctx.measureText(prefix).width + 10, y: pad + 56 };
+    if (this.goldPulse > 0) {
+      ctx.globalAlpha = this.goldPulse * 2.5;
+      circle(ctx, this.goldAnchor.x, this.goldAnchor.y, 12 + (0.3 - this.goldPulse) * 30, 'rgba(255,213,79,0.35)');
+      ctx.globalAlpha = 1;
+    }
     if (g.pet) {
       const st = PETS[g.pet.id];
       const status = g.pet.ko ? 'resting at home' : `${g.pet.hp}/${g.petMax()} HP`;
