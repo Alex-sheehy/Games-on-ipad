@@ -78,7 +78,7 @@ function freeNear(g, x, y) {
 export function petCanEnter(g, x, y) {
   if (!g.walkable(x, y)) return false;
   if (x === g.p.x && y === g.p.y) return false;
-  if (g.monsterAt(x, y) || g.npcAt(x, y) || g.isMerchant(x, y)) return false;
+  if (g.monsterAt(x, y) || g.npcAt(x, y) || g.isProp(x, y)) return false;
   if (g.zone === 'dungeon') {
     const t = g.tile(x, y);
     const b = PETS[g.pet.id];

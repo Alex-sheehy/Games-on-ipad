@@ -6,7 +6,8 @@ import {
   W, H, MAX_FLOOR, FOV_RADIUS, T, SOLID, THEMES, themeFor, MONSTERS, BOSSES, WEAPONS, ARMORS, BOWS,
   CONSUMABLES, CLASSES, ABILITIES, PERKS, PERK_IDS, SPELLS, SPELL_IDS, RARITIES, RARITY_IDS, AFFIXES, STATS,
   UNIQUES, UNIQUE_IDS, SLOTS, SLOT_OF, WAND_NAMES, SAVE_VERSION, BASE_BAG, STASH_SIZE, DEATH_GOLD_LOSS,
-  WAYSTONE_FLOORS, TOWN_NAME, TRAINING, REFORGE_COST,
+  WAYSTONE_FLOORS, TOWN_NAME, TRAINING, REFORGE_COST, POISON_TURNS, ELITE_FLOOR, ELITE_CHANCE, ELITES, ELITE_IDS,
+  BOSS_INFO, SHRINE_BUFFS, SHRINE_IDS,
 } from './data.js';
 import { buildTown, TOWN_SPAWN, WELL_POS, NPCS, shopItems } from './town.js';
 import { PETS, petStats, placePet, petTurn, hurtPet, petGainXp, activePet } from './pets.js';
@@ -20,12 +21,7 @@ export const BAG_SIZE = BASE_BAG;
 const article = (name) => `${/^[aeiou]/i.test(name) ? 'an' : 'a'} ${name}`;
 const cap = (s) => s[0].toUpperCase() + s.slice(1);
 const GEAR = new Set(['weapon', 'armor', 'bow', 'ring', 'amulet']);
-const BOSS_WAKE = {
-  warden: 'The Bone Warden turns its empty eyes on you!',
-  king: 'The Goblin King notices you!',
-  seren: 'Seren laughs: "The Elder sent you? She always did send others to do her work!"',
-  dragon: 'Vyrnax awakens!',
-};
+const FEATURE_NAMES = { fountain: 'a healing fountain', shrine: 'an old shrine', chest: 'a treasure chest' };
 
 /** "the goblin" / "Vyrnax". */
 export const theName = (m) => (m.proper ? m.name : `the ${m.name}`);
@@ -188,6 +184,7 @@ export class Dungeon {
     g.torches = g.torches || [];
     g.features = g.features || [];
     g.lore = g.lore || [];
+    g.flames = g.flames || [];
     g.p.poison = g.p.poison || 0;
     g.p.buff = g.p.buff || null;
     g.updateFov();
@@ -296,6 +293,7 @@ export class Dungeon {
     this.stairs = null;
     this.torches = [];
     this.features = [];
+    this.flames = [];
     this.p.x = TOWN_SPAWN.x;
     this.p.y = TOWN_SPAWN.y;
     this.p.aegisUsed = false;
@@ -333,6 +331,8 @@ export class Dungeon {
     p.empowered = false;
     p.surge = false;
     p.keys = 0;
+    p.poison = 0;
+    p.buff = null;
     if (this.pet) {
       this.pet.ko = false;
       this.pet.hp = petStats(this, this.pet.id).maxhp;
@@ -588,15 +588,15 @@ export class Dungeon {
   }
 
   atk() {
-    return this.p.baseAtk + (this.p.weapon ? this.p.weapon.atk : 0) + this.stat('atk');
+    return this.p.baseAtk + (this.p.weapon ? this.p.weapon.atk : 0) + this.stat('atk') + (this.p.buff === 'might' ? 2 : 0);
   }
 
   def() {
-    return this.p.baseDef + (this.p.armor ? this.p.armor.def : 0) + this.stat('def');
+    return this.p.baseDef + (this.p.armor ? this.p.armor.def : 0) + this.stat('def') + (this.p.buff === 'guard' ? 2 : 0);
   }
 
   critChance() {
-    return this.p.crit + this.stat('crit') / 100;
+    return this.p.crit + this.stat('crit') / 100 + (this.p.buff === 'keen' ? 0.15 : 0);
   }
 
   dodgeChance() {
@@ -699,6 +699,15 @@ export class Dungeon {
 
   isMerchant(x, y) {
     return !!this.merchant && this.merchant.x === x && this.merchant.y === y;
+  }
+
+  featureAt(x, y) {
+    return (this.features || []).find((f) => f.x === x && f.y === y) || null;
+  }
+
+  /** Something solid standing on the floor: the merchant or a fountain, shrine or chest. */
+  isProp(x, y) {
+    return this.isMerchant(x, y) || !!this.featureAt(x, y);
   }
 
   isVisible(x, y) {
@@ -893,6 +902,27 @@ export class Dungeon {
       }
     }
 
+    // a fountain, a shrine and a chest or two, in open spots (never a chokepoint)
+    this.features = [];
+    this.flames = [];
+    const featRooms = r.shuffle(rooms.map((_, i) => i).filter((i) => i !== startRoom && i !== vault && i !== stairsRoom && dist[idx(rooms[i].cx, rooms[i].cy)] >= 0));
+    const want = [];
+    if (r.chance(0.35)) want.push('fountain');
+    if (r.chance(0.4)) want.push('shrine');
+    for (let k = r.int(0, 2); k > 0; k--) want.push('chest');
+    const open = ([x, y]) => D8.every(([dx, dy]) => tiles[idx(x + dx, y + dy)] === T.FLOOR);
+    for (const type of want) {
+      const ri = featRooms.pop();
+      if (ri === undefined) break;
+      for (let k = 0; k < 8; k++) {
+        const pos = freeIn(rooms[ri]);
+        if (pos && open(pos)) {
+          this.features.push({ x: pos[0], y: pos[1], type, used: false, seen: false, mimic: type === 'chest' && this.floor >= 4 && r.chance(0.2) });
+          break;
+        }
+      }
+    }
+
     // monsters and loot
     const pool = Object.keys(MONSTERS).filter((k) => MONSTERS[k].from <= this.floor && this.floor <= MONSTERS[k].to);
     rooms.forEach((rm, i) => {
@@ -912,7 +942,7 @@ export class Dungeon {
       let n = r.int(1, 2) + (this.floor >= 4 && r.chance(0.5) ? 1 : 0) + (this.floor >= 8 && r.chance(0.4) ? 1 : 0);
       for (; n > 0; n--) {
         const p = freeIn(rm);
-        if (p) this.monsters.push(this.makeMonster(r.pick(pool), p[0], p[1]));
+        if (p) this.monsters.push(this.spawnMonster(r.pick(pool), p[0], p[1]));
       }
       for (let k = r.int(0, 2); k > 0; k--) {
         const p = freeIn(rm);
@@ -989,7 +1019,28 @@ export class Dungeon {
       lo: b.lo + bonus, hi: b.hi + bonus, xp: b.xp, ai: b.ai, range: b.range || 0,
       boss: !!b.boss, fire: !!b.fire, regen: b.regen || 0,
       x, y, awake: b.boss ? false : this.rng.chance(0.4), charge: false, breath: false, cd: b.ai === 'summoner' ? 3 : 2,
+      poison: !!b.poison, def: 0,
     };
+  }
+
+  /** A monster of `type`, now and then an elite one (from floor 3). */
+  spawnMonster(type, x, y) {
+    const m = this.makeMonster(type, x, y);
+    if (this.floor >= ELITE_FLOOR && this.rng.chance(ELITE_CHANCE)) this.makeElite(m, this.rng.pick(ELITE_IDS));
+    return m;
+  }
+
+  makeElite(m, id) {
+    m.elite = id;
+    m.name = `${ELITES[id].name.toLowerCase()} ${m.name}`;
+    m.hp = m.maxhp = Math.round(m.maxhp * 1.6);
+    m.xp *= 2;
+    if (id === 'brutal') {
+      m.lo = Math.round(m.lo * 1.5);
+      m.hi = Math.round(m.hi * 1.5);
+    }
+    if (id === 'armored') m.def = 3;
+    return m;
   }
 
   /** Rarity roll; higher floors and `boost` shift the odds toward better items. */
@@ -1145,6 +1196,12 @@ export class Dungeon {
       }
     }
     this.seen = seen;
+    for (const f of this.features || []) {
+      if (f.seen || !seen.has(idx(f.x, f.y))) continue;
+      f.seen = true;
+      this.say(`You spot ${FEATURE_NAMES[f.type]}.`, '#ebcb8b');
+      this.emit({ t: 'spot', x: f.x, y: f.y });
+    }
     for (const t of this.traps) {
       if (t.known || !seen.has(idx(t.x, t.y))) continue;
       const near = Math.abs(t.x - px) + Math.abs(t.y - py) <= 1;
@@ -1167,6 +1224,8 @@ export class Dungeon {
       this.endTurn();
       return true;
     }
+    const feat = this.featureAt(nx, ny);
+    if (feat) return this.useFeature(feat);
     if (this.isMerchant(nx, ny)) {
       this.emit({ t: 'shop' });
       return false;
@@ -1236,6 +1295,57 @@ export class Dungeon {
     if (this.stairs && nx === this.stairs.x && ny === this.stairs.y) {
       this.descend();
       return true;
+    }
+    this.endTurn();
+    return true;
+  }
+
+  /** Bump into a fountain, shrine or chest. */
+  useFeature(f) {
+    const p = this.p;
+    if (f.used) {
+      this.say(f.type === 'fountain' ? 'The fountain has run dry.' : f.type === 'shrine' ? 'The shrine is silent now.' : 'The chest is empty.');
+      this.emit({ t: 'bump' });
+      return false;
+    }
+    if (f.type === 'chest' && f.mimic) {
+      this.features.splice(this.features.indexOf(f), 1);
+      const m = this.makeMonster('mimic', f.x, f.y);
+      m.awake = true;
+      this.monsters.push(m);
+      this.say('The chest has teeth! It\'s a mimic!', '#ff5555');
+      this.emit({ t: 'mimic', uid: m.uid, x: f.x, y: f.y });
+      this.endTurn();
+      return true;
+    }
+    f.used = true;
+    if (f.type === 'fountain') {
+      const got = p.maxhp - p.hp;
+      p.hp = p.maxhp;
+      p.mp = p.maxmp;
+      p.poison = 0;
+      this.say('You drink from the fountain. Cool water washes your wounds away.', '#64b5f6');
+      this.emit({ t: 'heal', n: got });
+      this.emit({ t: 'fountain', x: f.x, y: f.y });
+    } else if (f.type === 'shrine') {
+      const id = this.rng.pick(SHRINE_IDS);
+      p.buff = id;
+      this.say(`You kneel at the shrine. ${SHRINE_BUFFS[id].name}: ${SHRINE_BUFFS[id].desc} until you leave this floor.`, '#ffd54f');
+      this.emit({ t: 'shrine', x: f.x, y: f.y });
+    } else {
+      const gold = Math.round((this.rng.int(5, 12) + this.floor * 3) * this.goldMul());
+      p.gold += gold;
+      this.emit({ t: 'gold', n: gold, x: f.x, y: f.y });
+      const it = this.rng.chance(0.5) ? this.randomGear(this.rng.pick(['weapon', 'armor', 'ring', 'amulet', 'bow']), 0, 0.5) : this.randomItem();
+      if (p.bag.length < this.bagSize()) {
+        p.bag.push(it);
+        this.noteItem(it);
+        this.say(`You open the chest: ${gold} gold and ${article(itemName(it))}.`, '#ffd54f');
+      } else {
+        if (!this.itemAt(p.x, p.y)) this.items.push({ x: p.x, y: p.y, item: it, ignored: true });
+        this.say(`You open the chest: ${gold} gold. Your bag is full, so ${itemName(it)} stays at your feet.`, '#ffd54f');
+      }
+      this.emit({ t: 'chest', x: f.x, y: f.y });
     }
     this.endTurn();
     return true;
@@ -1361,7 +1471,7 @@ export class Dungeon {
       return true;
     }
     if (it.kind === 'potion') {
-      if (p.hp >= p.maxhp) {
+      if (p.hp >= p.maxhp && !p.poison) {
         this.say('You are already at full health.');
         return false;
       }
@@ -1369,7 +1479,8 @@ export class Dungeon {
       const got = Math.min(heal, p.maxhp - p.hp);
       p.hp += got;
       p.bag.splice(i, 1);
-      this.say(`You drink a potion (+${got} HP).`, '#81c784');
+      this.say(`You drink a potion (+${got} HP).${p.poison ? ' The poison is gone.' : ''}`, '#81c784');
+      p.poison = 0;
       this.emit({ t: 'heal', n: got });
       this.endTurn();
       return true;
@@ -1651,7 +1762,7 @@ export class Dungeon {
     if (t !== T.FLOOR && t !== T.OPEN) return;
     const o = this.itemAt(x, y);
     if (o && o.item.kind === 'arrows') o.item.amount++;
-    else if (!o && !this.isMerchant(x, y)) this.items.push({ x, y, item: { kind: 'arrows', amount: 1 } });
+    else if (!o && !this.isProp(x, y)) this.items.push({ x, y, item: { kind: 'arrows', amount: 1 } });
   }
 
   /** Tiles along a line from (x0,y0) through (x1,y1), up to `len` away, stopping at walls. */
@@ -1697,7 +1808,7 @@ export class Dungeon {
     if (t !== T.FLOOR && t !== T.OPEN && t !== T.WAYSTONE) return false;
     if (!this.isVisible(x, y) || (x === p.x && y === p.y)) return false;
     if (Math.hypot(x - p.x, y - p.y) > SPELLS.blink.range + 0.5) return false;
-    if (this.monsterAt(x, y) || this.isMerchant(x, y)) return false;
+    if (this.monsterAt(x, y) || this.isProp(x, y)) return false;
     if (this.stairs && x === this.stairs.x && y === this.stairs.y) return false;
     const pet = activePet(this);
     if (pet && pet.x === x && pet.y === y) return false;
@@ -1800,6 +1911,7 @@ export class Dungeon {
       case 'heal': {
         const got = Math.min(Math.round(p.maxhp * 0.35), p.maxhp - p.hp);
         p.hp += got;
+        p.poison = 0;
         this.say(`Healing light mends you (+${got} HP).`, '#81c784');
         this.emit({ t: 'heal', n: got });
         break;
@@ -1863,25 +1975,94 @@ export class Dungeon {
   }
 
   damageMonster(m, dmg, { crit = false, sneak = false, verb = 'You hit', quiet = false } = {}) {
+    if (m.def) dmg = Math.max(1, dmg - m.def);
     m.hp -= dmg;
     m.awake = true;
     this.emit({ t: 'hit', uid: m.uid, x: m.x, y: m.y, dmg, crit });
     if (m.hp <= 0) {
       this.killMonster(m);
-    } else if (!quiet) {
+      return;
+    }
+    if (!quiet) {
       const pre = sneak ? 'Sneak attack! ' : crit ? 'Critical! ' : '';
       this.say(`${pre}${verb} the ${m.name} for ${dmg}.`, crit ? '#ffd54f' : '#c9d1d9');
     }
+    if (m.boss) {
+      this.announceBoss(m);
+      if (!m.phase2 && m.hp <= m.maxhp / 2) this.bossPhase(m);
+    }
+  }
+
+  /** A boss's banner and opening line, once. */
+  announceBoss(m) {
+    if (m.announced) return;
+    m.announced = true;
+    const info = BOSS_INFO[m.type];
+    this.say(info ? info.wake : `${cap(theName(m))} notices you!`, '#ff5555');
+    this.emit({ t: 'boss', phase: 'wake', uid: m.uid, type: m.type });
+  }
+
+  /** At half health every boss changes how it fights. */
+  bossPhase(m) {
+    m.phase2 = true;
+    const info = BOSS_INFO[m.type];
+    if (info) this.say(info.half, '#ff9e64');
+    this.emit({ t: 'boss', phase: 'half', uid: m.uid, type: m.type });
+    if (m.type === 'warden') {
+      m.lo += 2;
+      m.hi += 2;
+      m.enraged = true;
+    } else if (m.type === 'king') {
+      const n = Math.round(m.maxhp * 0.25);
+      m.hp = Math.min(m.maxhp, m.hp + n);
+      this.emit({ t: 'mheal', uid: m.uid, x: m.x, y: m.y, n });
+      m.cd = 0;
+      this.summon(m, ['goblin'], 7, 'Goblin guards come running!', 3);
+    } else if (m.type === 'seren') {
+      this.serenFlees(m);
+    } else if (m.type === 'dragon') {
+      m.cd = Math.min(m.cd, 1);
+      for (const o of this.monsters) o.awake = true;
+    }
+  }
+
+  /** Seren vanishes to a spot 4-7 tiles from the hero and leaves a ring of fire behind. */
+  serenFlees(m) {
+    const p = this.p, ox = m.x, oy = m.y;
+    const spots = [];
+    for (let y = 1; y < H - 1; y++) {
+      for (let x = 1; x < W - 1; x++) {
+        const d = Math.abs(x - p.x) + Math.abs(y - p.y);
+        if (d >= 4 && d <= 7 && this.tile(x, y) === T.FLOOR && this.canEnter(m, x, y) && this.isVisible(x, y)) spots.push([x, y]);
+      }
+    }
+    if (spots.length) {
+      [m.x, m.y] = this.rng.pick(spots);
+      this.emit({ t: 'mblink', uid: m.uid, x0: ox, y0: oy, x1: m.x, y1: m.y });
+    }
+    for (const [dx, dy] of [[0, 0], ...D8]) {
+      const x = ox + dx, y = oy + dy;
+      if (this.tile(x, y) !== T.FLOOR || (x === p.x && y === p.y) || this.monsterAt(x, y) || this.itemAt(x, y) || this.isProp(x, y)) continue;
+      const pet = activePet(this);
+      if (pet && pet.x === x && pet.y === y) continue;
+      this.tiles[idx(x, y)] = T.LAVA;
+      this.flames.push({ x, y, t: 6 });
+    }
+    this.emit({ t: 'flames' });
   }
 
   killMonster(m) {
     const p = this.p;
     const i = this.monsters.indexOf(m);
     if (i < 0) return;
+    if (m.boss && BOSS_INFO[m.type] && m.type !== 'dragon') this.say(BOSS_INFO[m.type].death, '#ffd54f');
     this.monsters.splice(i, 1);
     p.kills++;
     this.killsBy[m.type] = (this.killsBy[m.type] || 0) + 1;
-    if (m.boss) this.bossKills++;
+    if (m.boss) {
+      this.bossKills++;
+      this.emit({ t: 'boss', phase: 'death', uid: m.uid, type: m.type });
+    }
     this.emit({ t: 'kill', uid: m.uid, type: m.type, x: m.x, y: m.y, color: m.color, boss: m.boss });
     this.say(`You slay ${theName(m)}! (+${m.xp} xp)`, '#81c784');
     if (this.rng.chance(m.boss ? 1 : 0.3)) {
@@ -1907,6 +2088,13 @@ export class Dungeon {
         const s = spots.find(([x, y]) => this.tile(x, y) === T.FLOOR && !this.itemAt(x, y) && !(x === p.x && y === p.y));
         if (s) this.items.push({ x: s[0], y: s[1], item: it });
       }
+    } else if (m.elite || m.type === 'mimic') {
+      // elites and mimics always drop magic gear or better
+      const rarity = this.rng.weighted(['magic', 'rare', 'epic'], m.type === 'mimic' ? [20, 60, 20] : [60, 32, 8]);
+      const it = this.makeGear(this.rng.pick(['weapon', 'armor', 'ring', 'amulet', 'bow']), { tierBoost: 1, rarity });
+      const spots = [[m.x, m.y], ...D8.map(([dx, dy]) => [m.x + dx, m.y + dy])];
+      const s = spots.find(([x, y]) => this.tile(x, y) === T.FLOOR && !this.itemAt(x, y) && !this.isProp(x, y) && !(x === p.x && y === p.y));
+      if (s) this.items.push({ x: s[0], y: s[1], item: it });
     } else if (this.rng.chance(0.1) && !this.itemAt(m.x, m.y)) {
       this.items.push({ x: m.x, y: m.y, item: { kind: this.rng.weighted(['potion', 'mana', 'fireball', 'teleport'], [50, 20, 15, 15]) } });
     } else if (m.type === 'archer' && this.rng.chance(0.35) && !this.itemAt(m.x, m.y)) {
@@ -1918,7 +2106,7 @@ export class Dungeon {
     if (m.type === 'dragon') {
       const first = !this.won;
       this.won = true;
-      this.say(first ? 'Vyrnax falls! The ground stops shaking at last.' : 'Vyrnax falls again. Will this dragon never stay dead?', '#ffd54f');
+      this.say(first ? BOSS_INFO.dragon.death : 'Vyrnax falls again. Will this dragon never stay dead?', '#ffd54f');
       // a way home: the dragon's lair has no stairs
       if (this.tile(m.x, m.y) === T.FLOOR || this.tile(m.x, m.y) === T.OPEN) {
         this.tiles[idx(m.x, m.y)] = T.WAYSTONE;
@@ -1926,8 +2114,6 @@ export class Dungeon {
         this.say('A waystone rises where the dragon fell.', '#ffe08a');
       }
       this.emit({ t: 'win', first });
-    } else if (m.type === 'king') {
-      this.say('The Goblin King is dead! His court scatters.', '#ffd54f');
     } else if (m.type === 'seren') {
       this.flags.serenSlain = true;
     }
@@ -1986,7 +2172,7 @@ export class Dungeon {
     const p = this.p;
     for (let k = 0; k < 400; k++) {
       const x = this.rng.int(1, W - 2), y = this.rng.int(1, H - 2);
-      if (this.tile(x, y) !== T.FLOOR || this.monsterAt(x, y) || this.itemAt(x, y) || this.trapAt(x, y) || this.isMerchant(x, y)) continue;
+      if (this.tile(x, y) !== T.FLOOR || this.monsterAt(x, y) || this.itemAt(x, y) || this.trapAt(x, y) || this.isProp(x, y)) continue;
       if (this.pet && this.pet.x === x && this.pet.y === y) continue;
       if (this.stairs && x === this.stairs.x && y === this.stairs.y) continue;
       if (k < 300 && this.monsters.some((m) => Math.abs(m.x - x) + Math.abs(m.y - y) < 6)) continue;
@@ -2003,6 +2189,10 @@ export class Dungeon {
     this.floor++;
     p.hp = Math.min(p.maxhp, p.hp + Math.floor(p.maxhp / 4));
     p.aegisUsed = false;
+    if (p.buff) {
+      this.say(`Your ${SHRINE_BUFFS[p.buff].name.toLowerCase()} fades.`);
+      p.buff = null;
+    }
     for (const it of p.bag) if (it.unique === 'storms') it.charges = it.max;
     this.deepest = Math.max(this.deepest, this.floor);
     this.buildLevel();
@@ -2060,7 +2250,19 @@ export class Dungeon {
       return;
     }
     if (p.cd > 0) p.cd--;
-    if (this.turn % this.regenEvery() === 0 && p.hp < p.maxhp) p.hp++;
+    if (p.poison > 0) {
+      p.poison--;
+      this.emit({ t: 'poison' });
+      this.hurtPlayer(1, 'poison');
+      if (this.over) return;
+      if (!p.poison) this.say('The poison wears off.', '#9ccc65');
+    } else if (this.turn % this.regenEvery() === 0 && p.hp < p.maxhp) p.hp++;
+    if (this.flames && this.flames.length) {
+      for (const f of this.flames) if (--f.t <= 0 && this.tiles[idx(f.x, f.y)] === T.LAVA) this.tiles[idx(f.x, f.y)] = T.FLOOR;
+      const before = this.flames.length;
+      this.flames = this.flames.filter((f) => f.t > 0);
+      if (this.flames.length < before) this.emit({ t: 'flames' });
+    }
     if (p.mp < p.maxmp && ++p.mpT >= this.manaEvery()) {
       p.mpT = 0;
       p.mp++;
@@ -2095,6 +2297,7 @@ export class Dungeon {
         continue;
       }
       this.monsterTurn(m, dist);
+      if (m.elite === 'swift' && m.awake && !this.over && this.monsters.includes(m) && !m.charge) this.monsterTurn(m, dist);
     }
   }
 
@@ -2104,7 +2307,7 @@ export class Dungeon {
     if (x === this.p.x && y === this.p.y) return false;
     const pet = activePet(this);
     if (pet && pet.x === x && pet.y === y) return false;
-    if (this.isMerchant(x, y)) return false;
+    if (this.isProp(x, y)) return false;
     return !this.monsterAt(x, y);
   }
 
@@ -2129,10 +2332,11 @@ export class Dungeon {
       if (vis && md <= (rogue ? 2 : 5) && this.rng.chance(rogue ? 0.4 : 0.7)) {
         m.awake = true;
         this.emit({ t: 'wake', uid: m.uid });
-        if (m.boss) this.say(BOSS_WAKE[m.type] || `${cap(theName(m))} notices you!`, '#ff5555');
+        if (m.boss) this.announceBoss(m);
       }
       return;
     }
+    if (m.boss && vis) this.announceBoss(m);
 
     if (m.charge) {
       m.charge = false;
@@ -2186,13 +2390,33 @@ export class Dungeon {
         break;
       case 'warden':
         if (this.summon(m, ['rat', 'bat'], 8, 'The Bone Warden rattles: vermin pour out of the walls!')) return;
-        if (md === 1 && this.rng.chance(0.4)) {
+        if (md === 1 && this.rng.chance(m.enraged ? 0.7 : 0.4)) {
           m.charge = true;
           this.say('The Bone Warden lifts its great axe! (step away)', '#ff9e64');
           this.emit({ t: 'charge', uid: m.uid });
           return;
         }
         break;
+      case 'cultist': {
+        m.hcd = (m.hcd || 0) - 1;
+        if (m.hcd <= 0) {
+          const ally = this.monsters.find((o) => o !== m && o.hp < o.maxhp * 0.7 && Math.abs(o.x - m.x) + Math.abs(o.y - m.y) <= 6 && this.los(m.x, m.y, o.x, o.y));
+          if (ally) {
+            const n = Math.max(3, Math.round(ally.maxhp * (ally.boss ? 0.08 : 0.35)));
+            ally.hp = Math.min(ally.maxhp, ally.hp + n);
+            m.hcd = 4;
+            this.emit({ t: 'mheal', uid: ally.uid, x: ally.x, y: ally.y, n, from: m.uid });
+            if (vis || this.isVisible(ally.x, ally.y)) this.say(`The ash cultist chants and mends ${theName(ally)} (+${n}).`, '#ff9e64');
+            return;
+          }
+        }
+        if (vis && md <= m.range && this.los(m.x, m.y, p.x, p.y)) {
+          if (md === 1 && this.rng.chance(0.5) && this.stepAway(m, dist)) return;
+          this.monsterShoot(m);
+          return;
+        }
+        break;
+      }
       case 'seren':
         if (this.summon(m, ['imp'], 9, 'Seren chants: imps crawl out of the flames!')) return;
         if (vis && md <= m.range && this.los(m.x, m.y, p.x, p.y)) {
@@ -2218,13 +2442,13 @@ export class Dungeon {
   }
 
   /** Bosses calling for help every `every` turns. Returns true if it used the turn. */
-  summon(m, types, every, msg) {
+  summon(m, types, every, msg, max = 2) {
     m.cd--;
     if (m.cd > 0 || !this.isVisible(m.x, m.y)) return false;
     m.cd = every;
     let n = 0;
-    for (const [dx, dy] of this.rng.shuffle(D4.slice())) {
-      if (n >= 2) break;
+    for (const [dx, dy] of this.rng.shuffle(D8.slice())) {
+      if (n >= max) break;
       if (this.canEnter(m, m.x + dx, m.y + dy) && this.tile(m.x + dx, m.y + dy) !== T.DOOR) {
         const g = this.makeMonster(this.rng.pick(types), m.x + dx, m.y + dy);
         g.awake = true;
@@ -2242,7 +2466,7 @@ export class Dungeon {
     const p = this.p;
     if (m.breath) {
       m.breath = false;
-      m.cd = 4;
+      m.cd = m.phase2 ? 2 : 4;
       const inRange = Math.hypot(m.x - p.x, m.y - p.y) <= 7.5;
       if (inRange && this.los(m.x, m.y, p.x, p.y)) {
         let dmg = Math.max(4, this.rng.int(11, 17) - Math.floor(this.def() / 2));
@@ -2344,10 +2568,25 @@ export class Dungeon {
     const dmg = Math.max(1, Math.round(this.rng.int(m.lo, m.hi) * mult) - this.def());
     this.say(`${cap(theName(m))} ${mult > 1 ? 'smashes' : 'hits'} you for ${dmg}.`, '#ff6b6b');
     this.hurtPlayer(dmg, m.boss ? theName(m) : article(m.name));
+    if (!this.over && m.elite === 'vampiric') {
+      const n = Math.min(m.maxhp - m.hp, Math.ceil(dmg / 2));
+      if (n > 0) {
+        m.hp += n;
+        this.emit({ t: 'mheal', uid: m.uid, x: m.x, y: m.y, n });
+      }
+    }
+    if (!this.over && m.poison) this.poisonPlayer(m);
     const thorns = this.stat('thorns');
     if (!this.over && thorns > 0 && this.monsters.includes(m)) {
       this.damageMonster(m, thorns, { verb: 'Thorns prick' });
     }
+  }
+
+  poisonPlayer(m) {
+    const p = this.p;
+    if (!p.poison) this.say(`The ${m.name}'s bite burns: you are poisoned! (a potion cures it)`, '#9ccc65');
+    p.poison = POISON_TURNS;
+    this.emit({ t: 'poisoned' });
   }
 
   monsterShoot(m) {
@@ -2372,7 +2611,7 @@ export class Dungeon {
     if (target) return t !== T.WALL;
     if (SOLID.has(t) || this.npcAt(x, y)) return false;
     if (t === T.LAVA && !risky) return false;
-    if (this.isMerchant(x, y)) return false;
+    if (this.isProp(x, y)) return false;
     const tr = this.trapAt(x, y);
     if (tr && tr.known && !risky) return false;
     if (this.stairs && x === this.stairs.x && y === this.stairs.y) return false;

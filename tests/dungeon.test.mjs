@@ -49,6 +49,7 @@ test('line of sight is blocked by walls', () => {
 
 test('save and load round-trips the run', () => {
   const g = Dungeon.newRun('rogue', 99);
+  g.p.hp = g.p.maxhp = 999; // this test is about saving, not surviving
   for (let i = 0; i < 30; i++) g.wait();
   const copy = Dungeon.load(JSON.parse(JSON.stringify(g.serialize())));
   assert.equal(copy.floor, g.floor);

@@ -38,7 +38,7 @@ export function themeFor(floor) {
   return floor <= 3 ? 0 : floor <= 7 ? 1 : 2;
 }
 
-// ai: melee | erratic | coward | ranged | slow | fast | heavy | summoner | dragon
+// ai: melee | erratic | coward | ranged | slow | fast | heavy | summoner | cultist | dragon
 export const MONSTERS = {
   rat: { name: 'rat', color: '#b0a090', hp: 4, lo: 1, hi: 2, xp: 3, from: 1, to: 3, ai: 'melee' },
   bat: { name: 'bat', color: '#c792ea', hp: 5, lo: 1, hi: 3, xp: 4, from: 1, to: 4, ai: 'erratic' },
@@ -50,7 +50,25 @@ export const MONSTERS = {
   troll: { name: 'troll', color: '#e06c75', hp: 28, lo: 5, hi: 8, xp: 22, from: 6, to: 10, ai: 'melee', regen: 1 },
   wraith: { name: 'wraith', color: '#8fa1ff', hp: 22, lo: 6, hi: 10, xp: 30, from: 7, to: 10, ai: 'fast' },
   imp: { name: 'fire imp', color: '#ff7043', hp: 14, lo: 4, hi: 7, xp: 18, from: 8, to: 10, ai: 'ranged', range: 4, fire: true },
+  spider: { name: 'cave spider', color: '#9a86a6', hp: 12, lo: 2, hi: 4, xp: 12, from: 4, to: 7, ai: 'melee', poison: true },
+  cultist: { name: 'ash cultist', color: '#ff9e64', hp: 16, lo: 3, hi: 6, xp: 20, from: 7, to: 10, ai: 'cultist', range: 4, fire: true },
+  // never rolled for a room: chests turn into these
+  mimic: { name: 'mimic', color: '#c08a22', hp: 26, lo: 4, hi: 7, xp: 30, from: 99, to: 0, ai: 'melee' },
 };
+
+/** Poison from a spider bite: damage per turn and how many turns it lasts. */
+export const POISON_TURNS = 4;
+
+/** Elite monsters (from floor 3): a stronger version with a coloured aura and better loot. */
+export const ELITE_FLOOR = 3;
+export const ELITE_CHANCE = 0.12;
+export const ELITES = {
+  brutal: { name: 'Brutal', color: '#ff5555', desc: 'hits much harder' },
+  armored: { name: 'Armored', color: '#c0c8d0', desc: 'armor soaks 3 damage from every hit' },
+  swift: { name: 'Swift', color: '#7fd8ff', desc: 'acts twice a turn' },
+  vampiric: { name: 'Vampiric', color: '#c792ea', desc: 'heals when it hurts you' },
+};
+export const ELITE_IDS = Object.keys(ELITES);
 
 // proper: a name, not a kind of creature ("Vyrnax", not "the Vyrnax").
 export const BOSSES = {
@@ -59,6 +77,42 @@ export const BOSSES = {
   seren: { name: 'Seren the Ashen', color: '#ff7043', hp: 115, lo: 6, hi: 10, xp: 110, ai: 'seren', boss: true, fire: true, range: 5, proper: true, floor: 8 },
   dragon: { name: 'Vyrnax', color: '#ff5555', hp: 160, lo: 8, hi: 13, xp: 150, ai: 'dragon', boss: true, fire: true, proper: true, floor: 10 },
 };
+
+/** Boss banners and lines: when they wake, at half health, and when they fall. */
+export const BOSS_INFO = {
+  warden: {
+    title: 'Keeper of the Crypt',
+    wake: 'The Bone Warden rises: "NONE PASS THE SEAL."',
+    half: 'The Warden\'s bones knit back together, bigger than before! It swings harder now.',
+    death: '"The seal... is... broken..." The Warden falls apart.',
+  },
+  king: {
+    title: 'Lord of the Deep Halls',
+    wake: 'The Goblin King bellows: "Who dares enter my court?! GUARDS!"',
+    half: 'The Goblin King gulps a potion and screams for every guard he has!',
+    death: '"My shiny... my crown..." The Goblin King is dead.',
+  },
+  seren: {
+    title: 'The Ashen Hand',
+    wake: 'Seren turns from the flames: "Maren taught me to read the old runes. She never asked what I read."',
+    half: 'Seren laughs and vanishes in a burst of flame, leaving fire all around!',
+    death: '"Tell her... I only wanted to see him wake..." Seren crumbles into ash.',
+  },
+  dragon: {
+    title: 'The Sunken Flame',
+    wake: 'Vyrnax uncoils: "THREE HUNDRED YEARS I HAVE WAITED IN THE DARK."',
+    half: 'Vyrnax roars and the whole dungeon shakes! His fire comes faster now.',
+    death: 'Vyrnax falls! The ground stops shaking at last.',
+  },
+};
+
+/** Shrine blessings: they last until you leave the floor. */
+export const SHRINE_BUFFS = {
+  might: { name: 'Blessing of Might', desc: '+2 attack' },
+  guard: { name: 'Blessing of Stone', desc: '+2 defense' },
+  keen: { name: 'Blessing of the Hawk', desc: '+15% critical chance' },
+};
+export const SHRINE_IDS = Object.keys(SHRINE_BUFFS);
 
 export const WEAPONS = [
   { name: 'Dagger', atk: 1, tier: 1 },

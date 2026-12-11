@@ -2,7 +2,7 @@
 import { Dungeon, itemName, itemDesc, itemStats, idx, isGear, rarityOf, fmtStat } from './logic.js';
 import {
   W, H, T, THEMES, themeFor, CLASSES, PERKS, MAX_FLOOR, FOV_RADIUS, SPELLS, SLOTS, SLOT_OF,
-  UNIQUES, SAVE_VERSION, MONSTERS, BOSSES, TOWN_NAME, TRAINING,
+  UNIQUES, SAVE_VERSION, MONSTERS, BOSSES, TOWN_NAME, TRAINING, ELITES, BOSS_INFO, SHRINE_BUFFS,
 } from './data.js';
 import { NPCS, WELL_POS } from './town.js';
 import { PETS } from './pets.js';
@@ -35,6 +35,16 @@ const MINI_TOWN = {
   [T.HDOOR]: '#4a3020', [T.WELL]: '#5fd6e8', [T.BRIDGE]: '#9a6a3a', [T.FLOWERS]: '#4f8a3a',
 };
 const TOWN_THEME = { name: TOWN_NAME, wallPal: {}, floorPal: {} };
+const FEATURE_INFO = {
+  fountain: { title: 'Healing fountain', text: 'Drink to restore all HP and mana, and cure poison. One use.', used: 'A dry fountain.' },
+  shrine: { title: 'Old shrine', text: 'Kneel for a blessing that lasts until you leave this floor.', used: 'The shrine is silent.' },
+  chest: { title: 'Treasure chest', text: 'Bump to open it. Some chests bite back.', used: 'An empty chest.' },
+};
+const USED_PAL = {
+  fountain: { c: '#4b5563', C: '#3b4252' },
+  shrine: { y: '#808b98', f: '#a3acb9' },
+  chest: { y: '#6b6252', b: '#5e4a36', B: '#3b2f22' },
+};
 const BOOK_TINTS = { firebolt: 'firebolt', frost: 'frost', lightning: 'lightning', heal: 'heal', blink: 'blink', nova: 'nova' };
 
 export default {
@@ -444,12 +454,16 @@ class DungeonView {
     let info;
     if (m) {
       const status = [m.awake ? '' : 'asleep', m.frozen ? 'frozen' : '', m.burn ? 'burning' : ''].filter(Boolean).join(', ');
+      const trait = m.elite ? ` · ${ELITES[m.elite].desc}` : m.poison ? ' · poisonous' : m.type === 'cultist' ? ' · heals its allies' : '';
       info = {
         title: m.boss ? m.name : m.name[0].toUpperCase() + m.name.slice(1),
-        text: `HP ${Math.max(0, m.hp)}/${m.maxhp} · hits ${m.lo}-${m.hi}${status ? ' · ' + status : ''}`,
+        text: `HP ${Math.max(0, m.hp)}/${m.maxhp} · hits ${m.lo}-${m.hi}${trait}${status ? ' · ' + status : ''}`,
         canvas: baked(`m_${m.type}`),
-        color: m.boss ? '#ff5555' : '#e6edf3',
+        color: m.boss ? '#ff5555' : m.elite ? ELITES[m.elite].color : '#e6edf3',
       };
+    } else if (g.featureAt(tx, ty)) {
+      const f = g.featureAt(tx, ty), fi = FEATURE_INFO[f.type];
+      info = { title: f.used ? fi.used : fi.title, text: f.used ? '' : fi.text, canvas: baked(f.type) };
     } else if (g.isMerchant(tx, ty)) {
       info = { title: 'Merchant', text: 'Bump into them to trade.', canvas: baked('merchant') };
     } else if (g.npcAt(tx, ty)) {
@@ -660,9 +674,89 @@ class DungeonView {
         }
         case 'hurt': {
           const c = at(g.p.x, g.p.y);
+          if (this.poisonTick) {
+            // poison: a quiet green tick, no shake
+            this.poisonTick = false;
+            this.fx.text(c.x, c.y - ts * 0.3, `-${e.dmg}`, '#9ccc65', { size: 15 });
+            this.fx.burst(c.x, c.y, { n: 5, color: '#9ccc65', speed: ts, life: 0.5, size: 3 });
+            break;
+          }
           this.pv.flash = 0.25;
           this.fx.text(c.x, c.y - ts * 0.3, `-${e.dmg}`, '#ff5555', { size: 19 });
           this.fx.shake(Math.min(9, 3 + e.dmg / 2), 0.2);
+          A.play('hurt');
+          break;
+        }
+        case 'poison':
+          this.poisonTick = true;
+          break;
+        case 'poisoned': {
+          const c = at(g.p.x, g.p.y);
+          this.fx.text(c.x, c.y - ts * 0.75, 'POISONED', '#9ccc65', { size: 15 });
+          this.fx.burst(c.x, c.y, { n: 16, color: '#9ccc65', speed: ts * 2, life: 0.6 });
+          break;
+        }
+        case 'mheal': {
+          const c = at(e.x, e.y);
+          this.fx.text(c.x, c.y - ts * 0.5, `+${e.n}`, '#81c784', { size: 16 });
+          this.fx.burst(c.x, c.y, { n: 10, color: '#81c784', speed: ts * 2, life: 0.5 });
+          if (e.from) {
+            const src = g.monsters.find((mm) => mm.uid === e.from);
+            if (src) this.beams.push({ kind: 'ray', pts: [[src.x, src.y], [e.x, e.y]], color: '#ff9e64', t: 0.3, life: 0.3 });
+          }
+          break;
+        }
+        case 'mblink': {
+          const a = at(e.x0, e.y0), b = at(e.x1, e.y1);
+          this.fx.burst(a.x, a.y, { n: 30, color: '#ff7043', speed: ts * 4, life: 0.6 });
+          this.fx.burst(b.x, b.y, { n: 24, color: '#ffd54f', speed: ts * 3, life: 0.6 });
+          const v = this.vis.get(e.uid);
+          if (v) Object.assign(v, { x: e.x1, y: e.y1 });
+          this.fx.shake(6, 0.3);
+          A.play('explode');
+          break;
+        }
+        case 'flames':
+          this.lightOf = null;
+          this.threatOf = null;
+          break;
+        case 'boss': {
+          const m = g.monsters.find((mm) => mm.uid === e.uid);
+          const name = m ? m.name : (BOSSES[e.type] || {}).name || '';
+          const info = BOSS_INFO[e.type] || {};
+          if (e.phase === 'wake') {
+            this.banner = { title: name.toUpperCase(), sub: info.title || '', color: '#ff5555', t: 0, life: 3 };
+            this.auto = null;
+            A.play('lose');
+            this.fx.shake(6, 0.4);
+          } else if (e.phase === 'half') {
+            this.banner = { title: `${name.toUpperCase()} IS ENRAGED`, sub: 'Watch out!', color: '#ff9e64', t: 0, life: 2.2 };
+            this.fx.shake(8, 0.4);
+            A.play('explode');
+          } else {
+            this.banner = { title: `${name.toUpperCase()} IS DEFEATED`, sub: info.title || '', color: '#ffd54f', t: 0, life: 3 };
+          }
+          break;
+        }
+        case 'fountain':
+        case 'shrine':
+        case 'chest': {
+          const c = at(e.x, e.y);
+          const col = e.t === 'fountain' ? '#5fd6e8' : '#ffd54f';
+          this.fx.burst(c.x, c.y, { n: 30, color: col, speed: ts * 3, life: 0.8 });
+          if (e.t === 'shrine') {
+            const pc = at(g.p.x, g.p.y);
+            this.fx.text(pc.x, pc.y - ts * 0.8, SHRINE_BUFFS[g.p.buff].desc.toUpperCase(), '#ffd54f', { size: 18, life: 1.4, vy: -30 });
+          }
+          A.play(e.t === 'chest' ? 'coin' : 'level');
+          break;
+        }
+        case 'mimic': {
+          const c = at(e.x, e.y);
+          this.fx.burst(c.x, c.y, { n: 30, color: '#c08a22', speed: ts * 4, life: 0.6 });
+          this.fx.text(c.x, c.y - ts * 0.8, 'MIMIC!', '#ff5555', { size: 22, life: 1.2 });
+          this.fx.shake(7, 0.3);
+          this.auto = null;
           A.play('hurt');
           break;
         }
@@ -1034,6 +1128,7 @@ class DungeonView {
       this.info.t = Math.min(this.info.life, this.info.t + dt);
       if (this.info.life <= 0) this.info = null;
     }
+    if (this.banner) this.banner.t = Math.min(this.banner.life, this.banner.t + real);
     if (this.marker) {
       this.marker.t -= dt;
       if (this.marker.t <= 0) this.marker = null;
@@ -1089,6 +1184,13 @@ class DungeonView {
       if (t.known && g.explored[idx(t.x, t.y)]) drawSprite(ctx, TRAP_SPRITES[t.type] || 'tele', t.x * ts + ts / 2, t.y * ts + ts / 2, ts);
     }
     for (const o of g.items) if (g.explored[idx(o.x, o.y)]) this.drawItem(ctx, o.item, o.x * ts + ts / 2, o.y * ts + ts / 2, ts);
+    for (const f of g.features || []) {
+      if (!g.explored[idx(f.x, f.y)]) continue;
+      const cx = f.x * ts + ts / 2, cy = f.y * ts + ts / 2;
+      this.shadow(ctx, cx, cy + ts * 0.38, ts * 0.36);
+      drawSprite(ctx, f.type, cx, cy, ts, f.used ? { pal: USED_PAL[f.type], cacheKey: 'used' } : {});
+      if (!f.used && f.type !== 'chest') this.glows.push({ x: cx, y: cy - ts * 0.2, r: ts * 1.6, color: f.type === 'fountain' ? '95,214,232' : '255,213,79', a: 0.16 + 0.05 * Math.sin(this.time * 3) });
+    }
     if (g.merchant && g.explored[idx(g.merchant.x, g.merchant.y)]) {
       this.shadow(ctx, g.merchant.x * ts + ts / 2, g.merchant.y * ts + ts * 0.9, ts * 0.3);
       drawSprite(ctx, 'merchant', g.merchant.x * ts + ts / 2, g.merchant.y * ts + ts / 2, ts, { frame });
@@ -1130,6 +1232,7 @@ class DungeonView {
     }
 
     if (this.aim) this.drawAimUnder(ctx, g);
+    if (!g.inTown) this.drawThreats(ctx, g);
 
     // dying monsters: white silhouette that swells and fades
     for (const gh of this.ghosts) {
@@ -1209,6 +1312,39 @@ class DungeonView {
       ctx.stroke();
     }
     ctx.restore();
+  }
+
+  /** Tiles about to be hit: next to a monster winding up a blow, or in the dragon's line of fire. */
+  drawThreats(ctx, g) {
+    const ts = this.ts;
+    if (this.threatTurn !== g.turn || this.threatTiles === null || this.threatOf !== g.tiles) {
+      const tiles = [];
+      for (const m of g.monsters) {
+        if (!g.seen.has(idx(m.x, m.y))) continue;
+        if (m.charge) for (const [dx, dy] of [[0, -1], [1, 0], [0, 1], [-1, 0]]) tiles.push([m.x + dx, m.y + dy]);
+        if (m.breath) {
+          for (let y = Math.floor(m.y - 8); y <= m.y + 8; y++) {
+            for (let x = Math.floor(m.x - 8); x <= m.x + 8; x++) {
+              if (Math.hypot(x - m.x, y - m.y) > 7.5 || !g.seen.has(idx(x, y)) || g.tile(x, y) === T.WALL) continue;
+              if (g.los(m.x, m.y, x, y)) tiles.push([x, y]);
+            }
+          }
+        }
+      }
+      this.threatTiles = tiles;
+      this.threatTurn = g.turn;
+      this.threatOf = g.tiles;
+    }
+    if (!this.threatTiles.length) return;
+    const pulse = 0.5 + 0.5 * Math.sin(this.time * 10);
+    ctx.fillStyle = `rgba(255,60,40,${0.16 + 0.14 * pulse})`;
+    ctx.strokeStyle = `rgba(255,90,70,${0.4 + 0.3 * pulse})`;
+    ctx.lineWidth = 2;
+    for (const [x, y] of this.threatTiles) {
+      if (g.tile(x, y) === T.WALL) continue;
+      ctx.fillRect(x * ts + 2, y * ts + 2, ts - 4, ts - 4);
+      ctx.strokeRect(x * ts + 2, y * ts + 2, ts - 4, ts - 4);
+    }
   }
 
   /** Aim helpers drawn under creatures: blink spots, frost-ray line. */
@@ -1509,6 +1645,15 @@ class DungeonView {
     const frame = m.awake && !m.frozen ? Math.floor(this.time * 2.5 + m.uid * 0.37) % 2 : 0;
     const y = cy - (size - ts) / 2;
     this.shadow(ctx, cx, cy + ts * 0.38, ts * 0.3 * scale);
+    if (m.elite) {
+      // elites glow in their colour: a soft halo plus a crisp outline
+      const col = ELITES[m.elite].color;
+      ctx.globalAlpha = 0.25 + 0.12 * Math.sin(this.time * 5 + m.uid);
+      circle(ctx, cx, y, size * 0.5, col);
+      ctx.globalAlpha = 1;
+      const o = Math.max(2, ts / 16);
+      for (const [dx, dy] of [[-o, 0], [o, 0], [0, -o], [0, o]]) blit(ctx, baked(key, { frame, silhouette: col }), cx + dx, y + dy, size, { flip: v.face < 0 });
+    }
     blit(ctx, baked(key, { frame }), cx, y, size, { flip: v.face < 0 });
     if (m.frozen) blit(ctx, baked(key, { frame, silhouette: '#a8e8ff' }), cx, y, size, { flip: v.face < 0, alpha: 0.55 });
     if (v.flash > 0) blit(ctx, baked(key, { frame, silhouette: '#ffffff' }), cx, y, size, { flip: v.face < 0, alpha: Math.min(1, v.flash * 6) });
@@ -1550,6 +1695,35 @@ class DungeonView {
     if (this.pv.flash > 0) blit(ctx, this.heroArt(g, '#ff3333', frame), cx, cy, ts, { flip, alpha: Math.min(1, this.pv.flash * 4) });
   }
 
+  /** A big health bar for the boss you are fighting, and its banner when it wakes or changes. */
+  drawBossBar(ctx, g, w) {
+    const m = g.monsters.find((mm) => mm.boss && mm.announced);
+    if (m) {
+      const bw = Math.min(380, w * 0.36), x = (w - bw) / 2, y = 64;
+      fillRound(ctx, x - 8, y - 20, bw + 16, 42, 10, 'rgba(13,17,23,0.8)');
+      text(ctx, m.name.toUpperCase(), w / 2, y - 8, { size: 12, color: m.phase2 ? '#ff9e64' : '#ffd54f', weight: '900' });
+      bar(ctx, x, y + 2, bw, 12, m.hp / m.maxhp, m.phase2 ? '#ff7043' : '#e04848');
+      ctx.fillStyle = 'rgba(255,255,255,0.5)';
+      ctx.fillRect(x + bw / 2 - 1, y + 2, 2, 12);
+    }
+    const b = this.banner;
+    if (!b) return;
+    const k = b.t / b.life;
+    const a = Math.min(1, b.t * 3, (b.life - b.t) * 2);
+    const y = this.host.h * 0.3 - (1 - Math.min(1, b.t * 3)) * 20;
+    ctx.globalAlpha = a;
+    const grad = ctx.createLinearGradient(0, y - 50, 0, y + 50);
+    grad.addColorStop(0, 'rgba(0,0,0,0)');
+    grad.addColorStop(0.5, 'rgba(0,0,0,0.7)');
+    grad.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, y - 50, w, 100);
+    text(ctx, b.title, w / 2, y - 12, { size: Math.min(40, w / 16), color: b.color, weight: '900' });
+    text(ctx, b.sub, w / 2, y + 22, { size: 16, color: '#e6edf3', weight: '600' });
+    ctx.globalAlpha = 1;
+    if (k >= 1) this.banner = null;
+  }
+
   /** Long-press info card at the top of the screen. */
   drawInfo(ctx, w) {
     const inf = this.info;
@@ -1571,9 +1745,10 @@ class DungeonView {
     const p = g.p;
     const pad = 10;
     const bw = Math.min(240, w * 0.42);
-    fillRound(ctx, pad - 6, pad - 6, bw + 12, g.pet ? 96 : 80, 10, 'rgba(13,17,23,0.78)');
+    const status = [p.poison ? `☠ Poisoned (${p.poison})` : '', p.buff ? `✦ ${SHRINE_BUFFS[p.buff].name}` : ''].filter(Boolean).join('  ');
+    fillRound(ctx, pad - 6, pad - 6, bw + 12, 80 + (g.pet ? 16 : 0) + (status ? 16 : 0), 10, 'rgba(13,17,23,0.78)');
     const low = p.hp <= p.maxhp * 0.3;
-    bar(ctx, pad, pad, bw, 16, p.hp / p.maxhp, low ? '#ff5555' : '#4caf50');
+    bar(ctx, pad, pad, bw, 16, p.hp / p.maxhp, p.poison ? '#8bc34a' : low ? '#ff5555' : '#4caf50');
     text(ctx, `HP ${p.hp}/${p.maxhp}`, pad + bw / 2, pad + 8.5, { size: 12, color: '#fff' });
     bar(ctx, pad, pad + 19, bw, 12, p.maxmp ? p.mp / p.maxmp : 0, '#3f7fd8');
     text(ctx, `Mana ${p.mp}/${p.maxmp}${p.surge ? ' · free spell' : ''}`, pad + bw / 2, pad + 25.5, { size: 10, color: '#fff' });
@@ -1594,6 +1769,8 @@ class DungeonView {
       const status = g.pet.ko ? 'resting at home' : `${g.pet.hp}/${g.petMax()} HP`;
       text(ctx, `${st.name}: ${status}`, pad, pad + 74, { size: 12, color: g.pet.ko ? '#8b949e' : '#ffab91', align: 'left', weight: '600' });
     }
+    if (status) text(ctx, status, pad, pad + (g.pet ? 90 : 74), { size: 12, color: p.poison ? '#9ccc65' : '#ffd54f', align: 'left', weight: '700' });
+    this.drawBossBar(ctx, g, w);
 
     // minimap
     const s = clamp(Math.floor(Math.min((w * 0.26) / W, (h * 0.26) / H)), 2, 4);
@@ -1616,6 +1793,11 @@ class DungeonView {
     if (g.merchant && g.explored[idx(g.merchant.x, g.merchant.y)]) {
       ctx.fillStyle = '#c792ea';
       ctx.fillRect(mx + g.merchant.x * s - 1, my + g.merchant.y * s - 1, s + 2, s + 2);
+    }
+    for (const f of g.features || []) {
+      if (!g.explored[idx(f.x, f.y)] || f.used) continue;
+      ctx.fillStyle = f.type === 'fountain' ? '#5fd6e8' : f.type === 'shrine' ? '#ffd54f' : '#c08a22';
+      ctx.fillRect(mx + f.x * s - 1, my + f.y * s - 1, s + 2, s + 2);
     }
     for (const m of g.monsters) {
       if (!g.seen.has(idx(m.x, m.y))) continue;
