@@ -39,8 +39,8 @@ test('every monster, boss, class, item and theme has art', () => {
 });
 
 // ---------------------------------------------------------------- mechanics
-import { Dungeon, idx, soulsFor, itemStats, makeUnique } from '../js/games/dungeon/logic.js';
-import { T as TT, SPELLS, UNIQUES, BOWS, SAVE_VERSION, UPGRADES } from '../js/games/dungeon/data.js';
+import { Dungeon, idx, itemStats, makeUnique } from '../js/games/dungeon/logic.js';
+import { T as TT, SPELLS, UNIQUES, BOWS, SAVE_VERSION, TRAINING } from '../js/games/dungeon/data.js';
 
 /** An open 20×12 arena with the hero at (5, 5) and no monsters, items or traps. */
 function arena(cls = 'warrior', opts = {}) {
@@ -229,20 +229,23 @@ test('save/load keeps the new fields; old saves are refused', () => {
   assert.throws(() => Dungeon.load(old));
 });
 
-test('souls and permanent upgrades', () => {
-  assert.equal(soulsFor({ floor: 1, kills: 0 }), 4);
-  assert.equal(soulsFor({ floor: 6, kills: 30, bossKills: 1 }), 24 + 7 + 20);
-  assert.equal(soulsFor({ floor: 10, kills: 80, bossKills: 2, won: true }), 40 + 20 + 40 + 60);
-  const base = Dungeon.newRun('warrior', 3);
-  const up = Dungeon.newRun('warrior', 3, { upgrades: { vitality: 3, pockets: 2, fortune: 1, wisdom: 2, quiver: 1, lore: 1 }, kit: 'archer' });
-  assert.equal(up.p.maxhp, base.p.maxhp + 9);
-  assert.equal(up.bagSize(), base.bagSize() + 2);
+test('training with Captain Hale is permanent and costs gold', () => {
+  const base = Dungeon.newHero('warrior', 3);
+  const up = Dungeon.newHero('warrior', 3, { trained: { vitality: 2, pockets: 1, fortune: 1, wisdom: 2 } });
+  assert.equal(up.p.maxhp, base.p.maxhp + 8);
+  assert.equal(up.bagSize(), base.bagSize() + 1);
   assert.ok(Math.abs(up.goldMul() - base.goldMul() - 0.1) < 1e-9);
   assert.equal(up.p.maxmp, base.p.maxmp + 4);
-  assert.ok(up.p.ranged, 'archer kit gives a bow');
-  assert.equal(up.p.arrows, 30);
-  assert.ok(up.p.bag.some((it) => it.kind === 'mapping'), 'lore gives a map');
-  for (const u of Object.values(UPGRADES)) assert.ok(u.cost.length >= 1);
+  const g = Dungeon.newHero('rogue', 4);
+  assert.equal(g.train('weapons'), false, 'no gold, no training');
+  g.p.gold = 1000;
+  const atk = g.atk();
+  assert.ok(g.train('weapons'));
+  assert.equal(g.atk(), atk + 1);
+  assert.equal(g.p.gold, 1000 - TRAINING.weapons.cost[0]);
+  assert.ok(g.train('weapons'));
+  assert.equal(g.trainCost('weapons'), null, 'maxed out');
+  assert.equal(g.train('weapons'), false);
 });
 
 test('every run finds a spellbook by floor 3', () => {

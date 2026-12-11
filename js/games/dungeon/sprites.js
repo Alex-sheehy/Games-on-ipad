@@ -3,6 +3,8 @@
 // Baking (to small canvases) happens lazily in the browser; the data itself is
 // plain so it can be validated in node.
 
+import { QITEMS } from './quests.js';
+
 export const SIZE = 16;
 
 // Shared palette. Sprites can override or add keys with `pal`.
@@ -472,7 +474,7 @@ export const POTION_TINTS = {
   mana: ['#4a7fd6', '#2c4a8a'],
 };
 
-export const SCROLL_TINTS = { fireball: '#ff9e45', teleport: '#a35fd6', mapping: '#5fd6e8' };
+export const SCROLL_TINTS = { fireball: '#ff9e45', teleport: '#a35fd6', mapping: '#5fd6e8', portal: '#ffd54f' };
 
 // ---------------------------------------------------------------- world
 // Tiles use theme keys 1-4: 1 = mortar/darkest, 2 = main, 3 = light, 4 = highlight.
@@ -612,15 +614,317 @@ const SHOT_SPRITES = {
   },
 };
 
+// ---------------------------------------------------------------- the new bosses
+const BOSS_SPRITES = {
+  warden: {
+    pal: { w: '#d8d4c8', g: '#9a958a' },
+    px: [
+      '.....kkkkk......', '....kwwwwwk.....', '...kwwwwwwwk....', '...kwkkwkkwk....',
+      '...kwkrwkrwk....', '....kwwwwwk..kk.', '.....kwkwk..kmmk', '...kkkkwkkkkkmMk',
+      '..kwk.kwk.kwbmk.', '..kwkwwwwwkwbk..', '..kw.kwkwk.kb...', '.....kwwwk.kb...',
+      '....kwk.kwkkb...', '....kwk.kwk.b...', '...kwwk.kwwk....', '...kkk...kkk....',
+    ],
+  },
+  seren: {
+    pal: { G: '#8d8d96', r: '#e0522d', R: '#8e2a14', o: '#ffb347' },
+    px: [
+      '................', '.....kkkkk......', '....kGGGGGk.....', '...kGGsssGGk....',
+      '...kGskssksGk...', '...kGssssssGk...', '...kGGsssGGk....', '....kRrrrrRk..k.',
+      '...kRrrorrrRkkok', '..kRrrrorrrrRkfk', '..ksRrrorrrRsk..', '...kRrrorrrRk...',
+      '...kRrrrrrrrRk..', '..kRrrrrrrrrrRk.', '..kRRrRrrRrRRRk.', '..kkkkkkkkkkkkk.',
+    ],
+  },
+};
+
+// ---------------------------------------------------------------- pets
+const PET_SPRITES = {
+  dog: {
+    pal: { b: '#c8955c', B: '#8a5a2b' },
+    px: [
+      '................', '................', '................', '................',
+      '................', '................', '...........kk...', '..........kbbk..',
+      '.k........kbkbk.', 'kbk.......kbbbbk', '.kbkkkkkkkbbbBkk', '..kbbbbbbbbbbkk.',
+      '..kbbwbbbbbbk...', '..kbBkkkkkbBk...', '..kbk.....kbk...', '..kk......kk....',
+    ],
+  },
+  cat: {
+    pal: { o: '#ffa040', O: '#c06a1a', y: '#9ccc65' },
+    px: [
+      '................', '................', '................', '................',
+      '................', '................', '................', '..........k..k..',
+      '..........kokok.', '.k........kooook', 'kok.......koyoyk', '.kok......kooook',
+      '..kokkkkkkooook.', '...kooOooOoook..', '...koOkkkkOok...', '...kk......kk...',
+    ],
+  },
+  hawk: {
+    pal: { b: '#a07850', B: '#6a4a2a', w: '#efe6d6' },
+    px: [
+      '................', '................', '................', '................',
+      '.......kkk......', '......kbbbk.....', '......kbbkyk....', '.....kbbbbkyyk..',
+      '.kkk.kbwwbbkk...', 'kBbbkkbwwwbk....', '.kBbbbbwwwbk....', '..kBBbbbwbk.....',
+      '...kkBBbbk......', '....kBBBk.......', '.....kykyk......', '.....k.k.k......',
+    ],
+  },
+  salamander: {
+    pal: { r: '#ff7043', R: '#b0331a', o: '#ffd54f' },
+    px: [
+      '................', '................', '................', '................',
+      '................', '................', '................', '................',
+      '..........kkkk..', '.........krkrrk.', 'k.......krrrrrrk', 'rk..kkkkrrorrkk.',
+      '.rkkrrrrorrrk...', '..krrorrrorrk...', '..kRkkRkkRkRk...', '..kk..kk.kk.....',
+    ],
+  },
+};
+
+// ---------------------------------------------------------------- townspeople
+// Templates: q/Q hair (or hood), h/H clothes, a apron, b/B legs and boots.
+const WORKER = [
+  '................', '.....kkkkkk.....', '....kqqqqqqk....', '....kqqqqqqqk...',
+  '....kqsssssk....', '....kskssksk....', '.....kssssk.....', '....kkhhhhkk....',
+  '...kshhhhhhsk...', '...kshhhhhhsk...', '...kshhHHhhsk...', '....kkhhhhkk....',
+  '.....kbbbbk.....', '.....kbkkbk.....', '.....kBkkBk.....', '.....kkkkkk.....',
+];
+const APRON = WORKER.map((r, y) => ({
+  9: '...kshaaaahsk...', 10: '...kshaaaahsk...', 11: '....kkaaaakk....', 12: '.....kaaaak.....',
+})[y] || r);
+const ROBE = WORKER.map((r, y) => ({
+  10: '...kshhyyhhsk...', 11: '....khhhhhhk....', 12: '....khhhhhhk....', 13: '...khhHhhHhhk...',
+  14: '...khHhhHhhHk...', 15: '...kkkkkkkkkk...',
+})[y] || r);
+const CHILD = [
+  '................', '................', '................', '................',
+  '......kkkkk.....', '.....kqqqqqk....', '.....kqsssqk....', '.....ksksksk....',
+  '......ksssk.....', '.....khhhhhk....', '....kshhhhhsk...', '....kshhhhhsk...',
+  '.....khhhhhk....', '.....kbk.kbk....', '.....kBk.kBk....', '.....kk..kk.....',
+];
+/** A staff in the right hand (column 13), gem on top. */
+const withStaff = (rows, gem = 'y') => rows.map((r, y) => (y < 2 ? r : r.slice(0, 13) + (y === 2 ? gem : 'b') + r.slice(14)));
+
+const NPC_SPRITES = {
+  maren: { px: withStaff(ROBE, 'c'), pal: { q: '#eceff4', Q: '#b0b7c3', h: '#7e57c2', H: '#4a2f7a' } },
+  hale: { px: WORKER, pal: { q: '#c0c8d0', Q: '#808b98', h: '#3f6fb5', H: '#25467a', b: '#5f6875', B: '#3b4252' } },
+  bram: { px: APRON, pal: { q: '#2b2b2b', Q: '#111111', h: '#8e2522', H: '#5e1714', a: '#6b4a2a', b: '#4b3b2b', B: '#2b2018' } },
+  lila: { px: ROBE, pal: { q: '#c0502e', Q: '#8a341b', h: '#4f9a52', H: '#2f6a32' } },
+  orsa: { px: withStaff(ROBE, 'p'), pal: { q: '#5e3592', Q: '#3a1f5e', h: '#a35fd6', H: '#5e3592' } },
+  mira: { px: WORKER, pal: { q: '#3b2a1f', Q: '#1f160f', h: '#e0a92e', H: '#a37415', b: '#6b4a2a', B: '#3b2a1f' } },
+  ivy: { px: WORKER, pal: { q: '#e8c766', Q: '#b8973a', h: '#6c9a3a', H: '#45662a', b: '#6b4a2a', B: '#3b2a1f' } },
+  gus: { px: APRON, pal: { q: '#8a5a2b', Q: '#5e3b1f', h: '#b0473d', H: '#6e2a24', a: '#e8e2d4', b: '#4b3b2b', B: '#2b2018' } },
+  wren: { px: CHILD, pal: { q: '#d9a05b', Q: '#a3712f', h: '#e57373', H: '#a54545', b: '#4a7fd6', B: '#2c4a8a' } },
+  pip: { px: withStaff(WORKER, 'b'), pal: { q: '#eceff4', Q: '#b0b7c3', h: '#4a7fd6', H: '#2c4a8a', b: '#6b5e4e', B: '#3b322a' } },
+};
+
+// ---------------------------------------------------------------- quest items and town objects
+const QUEST_SPRITES = {
+  q_journal: {
+    px: [
+      '................', '................', '................', '................',
+      '....kkkkkkkk....', '...kbbbbbbbbk...', '...kbbbbbbbbk...', '...kbbkkkkbbk...',
+      '...kbbkwwkbbk...', '...kbbkkkkbbk...', '...kbbbbbbbbk...', '...kbbbbbbbbk...',
+      '...kwwwwwwwwk...', '...kkkkkkkkkk...', '................', '................',
+    ],
+  },
+  q_ore: {
+    pal: { G: '#6b5e55', R: '#c0603f' },
+    px: [
+      '................', '................', '................', '................',
+      '................', '................', '.....kkkk.......', '....kGRGGk......',
+      '...kGGGRGGkk....', '..kGRGGGGRGGk...', '..kGGGRGGGGRGk..', '..kGGGGGRGGGGk..',
+      '...kGRGGGGGRk...', '....kkkkkkkk....', '................', '................',
+    ],
+  },
+  q_glowcap: {
+    px: [
+      '................', '................', '................', '................',
+      '.....kkkkkk.....', '...kkcccccckk...', '..kccwccccwcck..', '..kcccccccccck..',
+      '..kCCCCCCCCCCk..', '...kkkkwwkkkk...', '......kwwk......', '......kwwk......',
+      '......kwwk......', '.....kkkkkk.....', '................', '................',
+    ],
+  },
+  q_egg: {
+    pal: { w: '#efe6d6', g: '#b9a787' },
+    px: [
+      '................', '................', '................', '................',
+      '.......kk.......', '......kwwk......', '.....kwwwwk.....', '.....kwgwwk.....',
+      '....kwwwwgwk....', '....kwgwwwwk....', '....kwwwgwwk....', '....kgwwwwgk....',
+      '.....kwwwgk.....', '......kkkk......', '................', '................',
+    ],
+  },
+  q_ember: {
+    px: [
+      '................', '................', '................', '................',
+      '................', '.......k........', '......kok.......', '.....koyok......',
+      '....koyfyok.....', '....kyfffyk.....', '...koyfffyok....', '...korryrrok....',
+      '....krRRRrk.....', '.....kkkkk......', '................', '................',
+    ],
+  },
+  q_tablet: {
+    px: [
+      '................', '................', '................', '.....kkkkkk.....',
+      '....kggggggk....', '...kgggggggGk...', '...kgkkgkgkGk...', '...kgggggggGk...',
+      '...kgkgkkgkGk...', '...kgggggggGk...', '...kgkkgkkgGk...', '...kgggggggGk...',
+      '...kgkgkgkkGk...', '...kGGGGGGGGk...', '...kkkkkkkkkk...', '................',
+    ],
+  },
+  chest: {
+    px: [
+      '................', '................', '................', '................',
+      '................', '...kkkkkkkkkk...', '..kbbbbbbbbbbk..', '..kbBBBBBBBBbk..',
+      '..kyyyyyyyyyyk..', '..kbbbbkkbbbbk..', '..kbbbkyykbbbk..', '..kbbbbkkbbbbk..',
+      '..kbBBBBBBBBbk..', '..kyyyyyyyyyyk..', '..kkkkkkkkkkkk..', '................',
+    ],
+  },
+  kennel: {
+    pal: { r: '#a8443a', R: '#6e2a24' },
+    px: [
+      '................', '................', '................', '.......kk.......',
+      '......kRRk......', '.....kRrrRk.....', '....kRrrrrRk....', '...kRrrrrrrRk...',
+      '..kRrrrrrrrrRk..', '.kkkkkkkkkkkkkk.', '..kbbbbkkbbbbk..', '..kbbbkkkkbbbk..',
+      '..kbbkkkkkkbbk..', '..kbbkkkkkkbbk..', '..kBBkkkkkkBBk..', '..kkkkkkkkkkkk..',
+    ],
+  },
+};
+
+// ---------------------------------------------------------------- town tiles (own colours, no theme)
+const GRASS_PAL = { 1: '#355a28', 2: '#467a34', 3: '#588f40', 4: '#6fa84e' };
+const TOWN_TILES = {
+  waystone: {
+    pal: { g: '#8a93a3', G: '#5a6272' },
+    px: [
+      '................', '......kkkk......', '.....kgggGk.....', '....kgggggGk....',
+      '....kgcgggGk....', '....kgccggGk....', '....kggcggGk....', '....kgcgcgGk....',
+      '....kggcggGk....', '....kgggggGk....', '....kgggggGk....', '...kGgggggGGk...',
+      '..kGGGGGGGGGGk..', '..kkkkkkkkkkkk..', '................', '................',
+    ],
+  },
+  grass: {
+    pal: GRASS_PAL,
+    px: [
+      '2222222222222222', '2223222222222222', '2232222222222222', '2222222232222222',
+      '2222222322222222', '2222222222222222', '2222222222223222', '2222212222232222',
+      '2222322222222222', '2222222222222222', '2222222222222222', '2222222222322222',
+      '2222222222232222', '2232222222222222', '2322222222222122', '2222222222222222',
+    ],
+  },
+  grass2: {
+    pal: GRASS_PAL,
+    px: [
+      '2222222222222222', '2222222222242222', '2222222222423222', '2222322222222222',
+      '2223222222222222', '2222222222222222', '2222222212222222', '2222222222222222',
+      '2222222222222322', '2242222222223222', '2423222222222222', '2222222222222222',
+      '2222222322222222', '2222223222222222', '2222222222222222', '2222222222222222',
+    ],
+  },
+  path: {
+    pal: { 1: '#5e5444', 2: '#9a8a6c', 3: '#b3a283', 4: '#c9b997' },
+    px: [
+      '2222222122222221', '2232222122232221', '2222222122222221', '1111111111111111',
+      '2221222222212222', '2221223222212232', '2221222222212222', '1111111111111111',
+      '2222222122222221', '2222322122222321', '2222222122222221', '1111111111111111',
+      '2221222222212222', '2321222222212222', '2221222222212222', '1111111111111111',
+    ],
+  },
+  water: {
+    pal: { 1: '#1d3f66', 2: '#2a5a8c', 3: '#4a86bf', 4: '#8cc4ef' },
+    px: [
+      '2222222222222222', '2223332222222222', '2234443222222222', '2222222222222222',
+      '2222222222222222', '2222222233322222', '2222222344432222', '2222222222222222',
+      '2211222222222222', '2222222222222332', '2222222222223443', '2222222222222222',
+      '2222333222222222', '2223444322221122', '2222222222222222', '2222222222222222',
+    ],
+    alt: [
+      '2222222222222222', '2222222222222222', '2222333222222222', '2223444322222222',
+      '2222222222222222', '2222222222222222', '2222222223332222', '2222222234443222',
+      '2222222222222222', '2211222222222222', '2222222222223332', '2222222222234443',
+      '2222222222222222', '2222333222222222', '2223444322221122', '2222222222222222',
+    ],
+  },
+  tree: {
+    px: [
+      '.....kkkkkk.....', '...kkeeeeeekk...', '..keeEeeeeEeek..', '.keeeeeEeeeeeek.',
+      '.keEeeeeeeeEeek.', 'keeeeEeeeeeeeeek', 'keEeeeeeEeeeeEek', 'keeeeeEeeeeeeeek',
+      '.keeEeeeeeEeeek.', '.kEeeeeeEeeeeEk.', '..kEEeeeeeeEEk..', '...kkEEEEEEkk...',
+      '......kbbk......', '......kbBk......', '.....kbbBBk.....', '.....kkkkkk.....',
+    ],
+  },
+  house: {
+    pal: { w: '#e6d8b8', b: '#7a5232', B: '#4a3020' },
+    px: [
+      'BBBBBBBBBBBBBBBB', 'bwwwwwwbwwwwwwwb', 'bwwwwwwbwwwwwwwb', 'bwwwwwwbwwwwwwwb',
+      'bwwwwwwbwwwwwwwb', 'bwwwwwwbwwwwwwwb', 'bwwwwwwbwwwwwwwb', 'bbbbbbbbbbbbbbbb',
+      'wwwbwwwwwwwbwwww', 'wwwbwwwwwwwbwwww', 'wwwbwwwwwwwbwwww', 'wwwbwwwwwwwbwwww',
+      'wwwbwwwwwwwbwwww', 'wwwbwwwwwwwbwwww', 'bbbbbbbbbbbbbbbb', 'BBBBBBBBBBBBBBBB',
+    ],
+  },
+  house2: {
+    pal: { w: '#e6d8b8', b: '#7a5232', B: '#4a3020', c: '#f2d27a' },
+    px: [
+      'BBBBBBBBBBBBBBBB', 'bwwwwwwbwwwwwwwb', 'bwkkkkwbwkkkkwwb', 'bwkcckwbwkcckwwb',
+      'bwkcckwbwkcckwwb', 'bwkkkkwbwkkkkwwb', 'bwwwwwwbwwwwwwwb', 'bbbbbbbbbbbbbbbb',
+      'wwwbwwwwwwwbwwww', 'wwwbwwwwwwwbwwww', 'wwwbwwwwwwwbwwww', 'wwwbwwwwwwwbwwww',
+      'wwwbwwwwwwwbwwww', 'wwwbwwwwwwwbwwww', 'bbbbbbbbbbbbbbbb', 'BBBBBBBBBBBBBBBB',
+    ],
+  },
+  roof: {
+    pal: { r: '#a8443a', R: '#6e2a24' },
+    px: [
+      'rrrrrrrRrrrrrrrR', 'rrrrrrrRrrrrrrrR', 'rrrrrrrrrrrrrrrr', 'RRRRRRRRRRRRRRRR',
+      'rrrRrrrrrrrRrrrr', 'rrrRrrrrrrrRrrrr', 'rrrrrrrrrrrrrrrr', 'RRRRRRRRRRRRRRRR',
+      'rrrrrrrRrrrrrrrR', 'rrrrrrrRrrrrrrrR', 'rrrrrrrrrrrrrrrr', 'RRRRRRRRRRRRRRRR',
+      'rrrRrrrrrrrRrrrr', 'rrrRrrrrrrrRrrrr', 'rrrrrrrrrrrrrrrr', 'RRRRRRRRRRRRRRRR',
+    ],
+  },
+  hdoor: {
+    pal: { w: '#e6d8b8', b: '#7a5232', B: '#4a3020' },
+    px: [
+      'BBBBBBBBBBBBBBBB', 'bwwkkkkkkkkkkwwb', 'bwkbbbbbbbbbbkwb', 'bwkbBbbbbbbBbkwb',
+      'bwkbBbbbbbbBbkwb', 'bwkbBbbbbbbBbkwb', 'bwkbBbbbbbbBbkwb', 'bwkbBbbbbbbBbkwb',
+      'bwkbBbbbbbyBbkwb', 'bwkbBbbbbbbBbkwb', 'bwkbBbbbbbbBbkwb', 'bwkbBbbbbbbBbkwb',
+      'bwkbBbbbbbbBbkwb', 'bwkbBbbbbbbBbkwb', 'bwkbbbbbbbbbbkwb', 'BBkkkkkkkkkkkkBB',
+    ],
+  },
+  well: {
+    pal: { r: '#a8443a', R: '#6e2a24' },
+    px: [
+      '................', '..kkkkkkkkkkkk..', '.kRRRRRRRRRRRRk.', 'kRrrrrrrrrrrrrRk',
+      '..kb........bk..', '..kb...kk...bk..', '..kb...kk...bk..', '..kb..kMMk..bk..',
+      '.kkkkkkkkkkkkkk.', 'kgggGggggGggggGk', 'kGgggggGgggggGgk', 'kgGgggggGgggggGk',
+      'kgggGggggGggggGk', 'kGgggggGgggggGgk', '.kkkkkkkkkkkkkk.', '................',
+    ],
+  },
+  flowers: {
+    px: [
+      '................', '................', '...z......y.....', '..zyz....yry....',
+      '...z......y.....', '...e......e.....', '................', '................',
+      '................', '.......w........', '......wyw.......', '.......w........',
+      '.......e........', '................', '................', '................',
+    ],
+  },
+  bridge: {
+    pal: { b: '#9a6a3a', B: '#5e3b1f' },
+    px: [
+      'kkkkkkkkkkkkkkkk', 'bbbbbbbbbbbbbbbb', 'bbbbbBbbbbbbbbbb', 'BBBBBBBBBBBBBBBB',
+      'bbbbbbbbbbbbbbbb', 'bbbbbbbbbbbBbbbb', 'bbbbbbbbbbbbbbbb', 'BBBBBBBBBBBBBBBB',
+      'bbbbbbbbbbbbbbbb', 'bbBbbbbbbbbbbbbb', 'bbbbbbbbbbbbbbbb', 'BBBBBBBBBBBBBBBB',
+      'bbbbbbbbbbbbbbbb', 'bbbbbbbbbBbbbbbb', 'bbbbbbbbbbbbbbbb', 'BBBBBBBBBBBBBBBB',
+    ],
+  },
+};
+
 // ---------------------------------------------------------------- registry
 export const SPRITES = {};
 const add = (group, prefix = '') => {
   for (const [k, v] of Object.entries(group)) SPRITES[prefix + k] = v;
 };
 add(MONSTER_SPRITES, 'm_');
+add(BOSS_SPRITES, 'm_');
+add(PET_SPRITES, 'pet_');
+add(NPC_SPRITES, 'npc_');
 add(ITEM_SPRITES);
+add(QUEST_SPRITES);
 add(TILE_SPRITES);
+add(TOWN_TILES);
 add(SHOT_SPRITES);
+SPRITES.q_ring = { px: ITEM_SPRITES.ring.px, pal: { j: '#ffd54f' } };
 for (const [k, v] of Object.entries(HERO)) SPRITES[`hero_${k}`] = v;
 for (const [k, v] of Object.entries(WEAPON_LAYERS)) SPRITES[`w_${k}`] = { px: v };
 SPRITES.bow_back = { px: BOW_BACK };
@@ -631,7 +935,8 @@ export function itemSprite(it) {
     case 'weapon': return `i_${WEAPON_ART[it.base] || 'sword'}`;
     case 'bow': return it.base === 'Crossbow' ? 'crossbow' : 'bow';
     case 'potion': case 'elixir': case 'mana': return 'potion';
-    case 'fireball': case 'teleport': case 'mapping': return 'scroll';
+    case 'fireball': case 'teleport': case 'mapping': case 'portal': return 'scroll';
+    case 'quest': return QITEMS[it.q] ? QITEMS[it.q].sprite : 'gold';
     default: return SPRITES[it.kind] ? it.kind : 'gold';
   }
 }
@@ -715,7 +1020,7 @@ export function baked(key, opts = {}) {
   if (c) return c;
   const s = SPRITES[key];
   if (!s) throw new Error(`No sprite ${key}`);
-  const rows = frame && s.alt ? s.alt : frame && opts.bob !== false && !TILE_SPRITES[key] ? breathe(s.px) : s.px;
+  const rows = frame && s.alt ? s.alt : frame && opts.bob !== false && !TILE_SPRITES[key] && !TOWN_TILES[key] ? breathe(s.px) : s.px;
   const palette = { ...PAL, ...base, ...s.pal, ...pal };
   c = makeCanvas(SIZE, SIZE);
   paint(c.getContext('2d'), rows, palette, { silhouette });
