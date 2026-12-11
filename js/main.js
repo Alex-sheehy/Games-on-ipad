@@ -9,6 +9,13 @@ const GAMES = [
   { id: 'dungeon', name: 'Dungeon', icon: '🗡️', color: '#e06c75', desc: 'Turn-based roguelike: 10 floors, a dragon', load: () => import('./games/dungeon/index.js') },
   { id: 'rift', name: 'Ember Rift', icon: '⚡', color: '#4dd0e1', desc: 'Real-time action roguelite: 3 acts, 3 bosses', load: () => import('./games/rift/index.js') },
   { id: 'factory', name: 'Tiny Factory', icon: '🏭', color: '#ebcb8b', desc: 'Automation puzzle: mine, smelt, assemble, deliver', load: () => import('./games/factory/index.js') },
+  { id: 'snake', name: 'Snake', icon: '🐍', color: '#b6ff4a', desc: 'Swipe to steer, eat, grow', load: () => import('./games/snake/index.js') },
+  { id: 'tetris', name: 'Tetris', icon: '🧱', color: '#ba68c8', desc: 'Tap to rotate, drag to move, flick to drop', load: () => import('./games/tetris/index.js') },
+  { id: '2048', name: '2048', icon: '🔢', color: '#edc22e', desc: 'Swipe to merge tiles', load: () => import('./games/g2048/index.js') },
+  { id: 'mines', name: 'Minesweeper', icon: '💣', color: '#ebcb8b', desc: 'Tap to dig, long-press to flag', load: () => import('./games/mines/index.js') },
+  { id: 'ttt', name: 'Tic-Tac-Toe', icon: '❌', color: '#5ea1ff', desc: 'Beat the computer, build a streak', load: () => import('./games/ttt/index.js') },
+  { id: 'hangman', name: 'Hangman', icon: '🪢', color: '#d08770', desc: 'Guess the word before the drop', load: () => import('./games/hangman/index.js') },
+  { id: 'td', name: 'Tower Defense', icon: '🏰', color: '#ffd54f', desc: '15 waves, 3 towers, keep the keep', load: () => import('./games/td/index.js') },
 ];
 
 const $ = (s) => document.querySelector(s);

@@ -355,3 +355,10 @@ button {
 .rift-btn:active { transform: scale(0.94); }
 .rift-btn.dash { width: 112px; height: 112px; background: rgba(77, 208, 225, 0.32); }
 .rift-btn.nova.ready { background: rgba(255, 213, 79, 0.45); border-color: #ffd54f; }
+
+/* Hangman on-screen keyboard */
+.keyboard { display: flex; flex-direction: column; align-items: center; gap: 6px; width: 100%; }
+.kb-row { display: flex; gap: 5px; justify-content: center; width: 100%; }
+.kb-key { min-width: 0; flex: 0 1 60px; min-height: 50px; padding: 0; font-size: 20px; }
+.kb-key.good:disabled { opacity: 0.9; }
+.kb-key.bad:disabled { opacity: 0.55; }

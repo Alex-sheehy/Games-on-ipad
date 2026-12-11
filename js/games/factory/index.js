@@ -28,7 +28,7 @@ export function drawItem(ctx, item, x, y, s) {
   const c = it.color;
   switch (it.shape) {
     case 'rock':
-      circle(ctx, x, y, s * 0.5, shade(c, -0.3));
+      circle(ctx, x, y, s * 0.5, item === 'coal' ? '#70757c' : shade(c, -0.3));
       circle(ctx, x - s * 0.08, y - s * 0.08, s * 0.38, c);
       break;
     case 'plate':
