@@ -366,3 +366,49 @@ button {
 /* offline status under the menu */
 .hint.offline { margin-top: 4px; }
 .hint.offline.ok { color: #81c784; }
+
+/* pixel-art sprites in panels */
+.sprite-icon { image-rendering: pixelated; image-rendering: crisp-edges; flex: none; }
+.choice.row { display: flex; align-items: center; gap: 10px; text-align: left; }
+.choice.row > div { flex: 1; }
+
+/* ---------------------------------------------------------------- dungeon 2.0 */
+.btn.magic { background: #3b2a6b; border-color: #8957e5; }
+.choice.magic { border-color: #388bfd; }
+.choice.locked { opacity: 0.7; }
+.choice .sub, .sub { color: #8b949e; font-size: 13px; margin-top: 2px; }
+.note { color: #8b949e; text-align: center; padding: 8px; }
+.choices h3 { margin: 8px 0 0; font-size: 15px; color: #c9d1d9; }
+.souls-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px; background: #1b1530; border: 1px solid #4b3a86; border-radius: 12px; padding: 10px 12px; }
+.souls-bar b { display: block; font-size: 18px; color: #d2b8ff; }
+.souls-bar span { font-size: 13px; color: #8b949e; }
+.kits { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 14px; color: #8b949e; }
+.kits .btn { min-height: 38px; padding: 4px 12px; font-size: 14px; }
+.owned { color: #81c784; font-weight: 800; padding: 0 8px; }
+.pips { color: #d2b8ff; letter-spacing: 2px; font-size: 13px; }
+.aim-bar { flex-wrap: wrap; justify-content: center; }
+.aim-text { font-weight: 700; font-size: 16px; padding: 0 8px; color: #ffd54f; }
+.itemcard-head { display: flex; align-items: center; gap: 14px; margin-bottom: 10px; }
+.itemcard-name { font-size: 20px; font-weight: 800; }
+.statlist { display: grid; gap: 4px; font-size: 15px; margin: 6px 0; }
+.statlist .up, .up { color: #81c784; }
+.statlist .down { color: #ff7b72; }
+.itemcard .power { color: #ff9e45; font-style: italic; margin: 6px 0; }
+.itemcard .desc { margin: 6px 0; }
+.slots { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; }
+.slot { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 8px 4px; border-radius: 10px; border: 1px solid #3d444d; background: #21262d; min-height: 84px; }
+.slot.magic { border-color: #388bfd; }
+.slot.rare { border-color: #d29922; }
+.slot.epic { border-color: #a371f7; }
+.slot.legendary { border-color: #f0883e; box-shadow: 0 0 10px rgba(240, 136, 62, 0.4); }
+.slot-empty { width: 40px; height: 40px; border: 2px dashed #3d444d; border-radius: 8px; }
+.slot-label { font-size: 11px; line-height: 1.2; text-align: center; color: #c9d1d9; overflow: hidden; max-height: 28px; }
+.choice.legendary { border-color: #f0883e; }
+.gold-line { text-align: center; color: #ffd54f; font-weight: 700; }
+.summary-top { text-align: center; }
+.summary-top .win { font-size: 20px; font-weight: 800; color: #ffd54f; }
+.summary-top .lose { font-size: 20px; font-weight: 800; color: #ff7b72; }
+.kills { display: flex; flex-wrap: wrap; gap: 8px; }
+.kill { display: flex; align-items: center; gap: 2px; background: #21262d; border-radius: 8px; padding: 2px 8px 2px 2px; font-weight: 700; }
+.souls-earned { text-align: center; background: #1b1530; border: 1px solid #4b3a86; border-radius: 12px; padding: 10px; }
+.souls-earned b { font-size: 26px; color: #d2b8ff; }

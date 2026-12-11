@@ -1,19 +1,59 @@
 // Dungeon: rendering, touch/keyboard controls and panels on top of logic.js.
-import { Dungeon, itemName, itemDesc, BAG_SIZE, idx } from './logic.js';
-import { W, H, T, THEMES, themeFor, CLASSES, PERKS, MAX_FLOOR, CONSUMABLES } from './data.js';
-import { Fx, fillRound, circle, text, bar, shade, clamp, smooth } from '../../core/draw.js';
+import { Dungeon, itemName, itemDesc, itemStats, idx, isGear, rarityOf, fmtStat } from './logic.js';
+import {
+  W, H, T, THEMES, themeFor, CLASSES, PERKS, MAX_FLOOR, FOV_RADIUS, SPELLS, SLOTS, SLOT_OF,
+  UNIQUES, UNLOCKS, UPGRADES, KITS, SAVE_VERSION, MONSTERS, BOSSES,
+} from './data.js';
+import { baked, blit, drawSprite, heroCanvas, itemSprite, itemPalette, itemPalKey, spriteColors } from './sprites.js';
+import { Fx, fillRound, circle, text, bar, clamp, smooth } from '../../core/draw.js';
 import { Camera } from '../../core/canvas.js';
 import { keyDir, DIRS, Gesture, holdRepeat } from '../../core/input.js';
 import { el, tapButton, panel } from '../../core/ui.js';
 
 const SAVE_KEY = 'dungeon.save';
+const META_KEY = 'dungeon.meta';
 const STEP_DELAY = 0.085;
+const TRAP_SPRITES = { spike: 'spike', alarm: 'alarm', teleport: 'tele' };
+const SLOT_LABEL = { weapon: 'Weapon', armor: 'Armor', ranged: 'Bow', ring: 'Ring', amulet: 'Amulet' };
+const KIND_LABEL = {
+  weapon: 'Weapon', armor: 'Armor', bow: 'Bow', ring: 'Ring', amulet: 'Amulet', wand: 'Wand', spellbook: 'Spellbook',
+  potion: 'Potion', mana: 'Potion', elixir: 'Potion', fireball: 'Scroll', teleport: 'Scroll', mapping: 'Scroll',
+};
+const BOOK_TINTS = { firebolt: 'firebolt', frost: 'frost', lightning: 'lightning', heal: 'heal', blink: 'blink', nova: 'nova' };
 
 export default {
   create(host) {
     return new DungeonView(host);
   },
 };
+
+/** A crisp, scaled-up copy of a baked 16×16 sprite for use in panels. */
+function spriteIcon(canvas, size = 40) {
+  const c = document.createElement('canvas');
+  c.width = 16;
+  c.height = 16;
+  c.getContext('2d').drawImage(canvas, 0, 0);
+  c.className = 'sprite-icon';
+  c.style.width = c.style.height = `${size}px`;
+  return c;
+}
+
+function itemCanvas(it) {
+  const pal = itemPalette(it);
+  return baked(itemSprite(it), { pal, cacheKey: pal ? itemPalKey(it) : '' });
+}
+
+function itemIcon(it, size = 40) {
+  return spriteIcon(itemCanvas(it), size);
+}
+
+function spellIcon(id, size = 40) {
+  return itemIcon({ kind: 'spellbook', spell: BOOK_TINTS[id] }, size);
+}
+
+function defaultMeta() {
+  return { souls: 0, unlocked: {}, upgrades: {}, kit: null, stats: { runs: 0, wins: 0, bestFloor: 0, souls: 0 } };
+}
 
 class DungeonView {
   constructor(host) {
@@ -23,15 +63,19 @@ class DungeonView {
     this.gesture = new Gesture();
     this.g = null;
     this.vis = new Map();
-    this.pv = { x: 0, y: 0, bx: 0, by: 0, flash: 0 };
+    this.pv = { x: 0, y: 0, bx: 0, by: 0, flash: 0, face: 1 };
+    this.info = null;
     this.shots = [];
+    this.beams = [];
     this.ghosts = [];
     this.auto = null;
     this.autoT = 0;
+    this.aim = null;
     this.time = 0;
     this.ts = 40;
     this.panel = null;
     this.marker = null;
+    this.ended = false;
     this.buildControls();
   }
 
@@ -40,7 +84,9 @@ class DungeonView {
     this.closePanel();
     this.g = null;
     this.auto = null;
+    this.aim = null;
     this.fx.clear();
+    this.refreshControls();
     this.showStartPanel();
   }
 
@@ -58,44 +104,166 @@ class DungeonView {
   }
 
   resize(w, h) {
-    this.ts = Math.round(clamp(Math.min(w / 22, h / 13), 26, 52));
+    // sprites are 16px: keep tiles at whole multiples so pixels stay crisp
+    this.ts = 16 * clamp(Math.round(Math.min(w / 22, h / 13) / 16), 2, 4);
     if (this.g) this.snapVisuals();
   }
 
+  // ---------------------------------------------------------------- meta progress
+  meta() {
+    const m = this.host.store.get(META_KEY, null) || {};
+    const d = defaultMeta();
+    return { ...d, ...m, unlocked: { ...m.unlocked }, upgrades: { ...m.upgrades }, stats: { ...d.stats, ...m.stats } };
+  }
+
+  setMeta(m) {
+    this.host.store.set(META_KEY, m);
+  }
+
+  /** Add a finished run's souls to the meta save. Returns the souls earned. */
+  recordRun(g) {
+    const m = this.meta();
+    const earned = g.souls();
+    m.souls += earned;
+    m.stats.runs++;
+    m.stats.souls += earned;
+    if (g.won) m.stats.wins++;
+    m.stats.bestFloor = Math.max(m.stats.bestFloor, g.floor);
+    this.setMeta(m);
+    return earned;
+  }
+
+  // ---------------------------------------------------------------- start panel
   showStartPanel() {
+    const m = this.meta();
     const saved = this.host.store.get(SAVE_KEY, null);
     const body = el('div', { class: 'choices' });
+    body.append(el('div', { class: 'souls-bar' },
+      el('div', {}, el('b', {}, `💀 ${m.souls} souls`), el('span', {}, m.stats.runs ? `${m.stats.runs} runs · ${m.stats.wins} wins · best floor ${m.stats.bestFloor}` : 'Every run earns souls, even when you die.')),
+      el('button', { class: 'btn warn', onclick: () => this.showUpgrades() }, '⬆ Upgrades')));
+
     if (saved && !saved.over) {
-      const c = CLASSES[saved.cls];
-      body.append(el('button', {
-        class: 'choice legendary',
-        onclick: () => {
-          this.closePanel();
-          this.begin(Dungeon.load(saved));
-        },
-      }, el('b', {}, '▶ Continue run'), `${c.name}, level ${saved.p.lvl}, floor ${saved.floor} of ${MAX_FLOOR}`));
+      if (saved.version === SAVE_VERSION && CLASSES[saved.cls]) {
+        const c = CLASSES[saved.cls];
+        body.append(el('button', {
+          class: 'choice legendary',
+          onclick: () => {
+            this.closePanel();
+            this.begin(Dungeon.load(saved));
+          },
+        }, el('b', {}, '▶ Continue run'), `${c.name}, level ${saved.p.lvl}, floor ${saved.floor} of ${MAX_FLOOR}`));
+      } else {
+        this.host.store.remove(SAVE_KEY);
+        body.append(el('div', { class: 'note' }, 'Your saved run was made with an older version of the Dungeon and can’t be continued. Start a new one!'));
+      }
     }
+
+    const kits = KITS.filter((k) => m.unlocked[k]);
+    if (kits.length) {
+      const row = el('div', { class: 'kits' }, el('span', {}, 'Starting kit:'));
+      for (const k of [null, ...kits]) {
+        row.append(el('button', {
+          class: `btn ${m.kit === k ? 'sel' : ''}`,
+          onclick: () => {
+            const mm = this.meta();
+            mm.kit = k;
+            this.setMeta(mm);
+            this.showStartPanel();
+          },
+        }, k ? UNLOCKS[k].name.replace(' kit', '') : 'None'));
+      }
+      body.append(row);
+    }
+
     for (const [id, c] of Object.entries(CLASSES)) {
+      const locked = c.locked && !m.unlocked[id];
+      const hero = heroCanvas(id, { weapon: c.weapon, armor: c.armor || null, bow: !!c.bow });
       body.append(el('button', {
-        class: 'choice',
+        class: `choice row ${locked ? 'locked' : ''}`,
         style: { borderLeft: `6px solid ${c.color}` },
         onclick: () => {
+          if (locked) {
+            this.showUpgrades();
+            return;
+          }
           this.host.store.remove(SAVE_KEY);
           this.closePanel();
-          this.begin(Dungeon.newRun(id));
+          const mm = this.meta();
+          const kit = mm.kit && mm.unlocked[mm.kit] ? mm.kit : null;
+          this.begin(Dungeon.newRun(id, undefined, { kit, upgrades: mm.upgrades }));
         },
-      }, el('b', { style: { color: c.color } }, `New ${c.name}`), c.desc,
-      el('div', { style: { color: '#8b949e', fontSize: '13px', marginTop: '4px' } }, `HP ${c.hp} · crit ${Math.round(c.crit * 100)}% · dodge ${Math.round(c.dodge * 100)}%`)));
+      }, spriteIcon(hero, 56),
+      el('div', {}, el('b', { style: { color: c.color } }, locked ? `🔒 ${c.name}` : `New ${c.name}`),
+        locked ? `Unlock for ${UNLOCKS[id].cost} souls. ${c.desc}` : c.desc,
+        el('div', { class: 'sub' }, `HP ${c.hp} · mana ${c.mp} · crit ${Math.round(c.crit * 100)}% · dodge ${Math.round(c.dodge * 100)}%`))));
     }
     this.openPanel({ title: 'Choose your hero', body, closable: false });
   }
 
+  showUpgrades() {
+    const render = () => {
+      const m = this.meta();
+      const rows = [el('div', { class: 'souls-bar' }, el('div', {}, el('b', {}, `💀 ${m.souls} souls`), el('span', {}, 'Unlocks and upgrades are permanent.')))];
+      rows.push(el('h3', {}, 'Unlocks'));
+      for (const [id, u] of Object.entries(UNLOCKS)) {
+        const have = !!m.unlocked[id];
+        const icon = id === 'ranger' ? spriteIcon(heroCanvas('ranger', { weapon: 'Dagger', bow: true }), 40)
+          : itemIcon(id === 'archer' ? { kind: 'bow', base: 'Shortbow' } : id === 'scholar' ? { kind: 'spellbook', spell: 'lightning' } : { kind: 'mapping' }, 40);
+        rows.push(el('div', { class: 'choice row' }, icon,
+          el('div', {}, el('b', {}, u.name), u.desc),
+          have ? el('span', { class: 'owned' }, '✓') : el('button', {
+            class: 'btn good',
+            disabled: m.souls < u.cost,
+            onclick: () => {
+              const mm = this.meta();
+              if (mm.souls < u.cost) return;
+              mm.souls -= u.cost;
+              mm.unlocked[id] = true;
+              if (u.kit && !mm.kit) mm.kit = id;
+              this.setMeta(mm);
+              this.host.audio.play('level');
+              render();
+            },
+          }, `💀 ${u.cost}`)));
+      }
+      rows.push(el('h3', {}, 'Upgrades'));
+      for (const [id, u] of Object.entries(UPGRADES)) {
+        const lvl = m.upgrades[id] || 0;
+        const max = u.cost.length;
+        const pips = el('span', { class: 'pips' }, '●'.repeat(lvl) + '○'.repeat(max - lvl));
+        rows.push(el('div', { class: 'choice row' },
+          el('div', {}, el('b', {}, u.name, ' ', pips), u.desc + (max > 1 ? ' per level' : '')),
+          lvl >= max ? el('span', { class: 'owned' }, 'MAX') : el('button', {
+            class: 'btn good',
+            disabled: m.souls < u.cost[lvl],
+            onclick: () => {
+              const mm = this.meta();
+              const l = mm.upgrades[id] || 0;
+              if (l >= max || mm.souls < u.cost[l]) return;
+              mm.souls -= u.cost[l];
+              mm.upgrades[id] = l + 1;
+              this.setMeta(mm);
+              this.host.audio.play('pickup');
+              render();
+            },
+          }, `💀 ${u.cost[lvl]}`)));
+      }
+      body.replaceChildren(...rows);
+    };
+    const body = el('div', { class: 'choices' });
+    render();
+    this.openPanel({ title: 'Upgrades', body, closable: false, buttons: [{ label: '◀ Back', onClick: () => setTimeout(() => this.showStartPanel(), 0) }] });
+  }
+
   begin(g) {
     this.g = g;
+    this.ended = false;
     this.fx.clear();
     this.shots = [];
+    this.beams = [];
     this.ghosts = [];
     this.auto = null;
+    this.aim = null;
     this.snapVisuals();
     this.drainEvents();
     this.save();
@@ -106,7 +274,7 @@ class DungeonView {
   snapVisuals() {
     const g = this.g;
     this.vis.clear();
-    for (const m of g.monsters) this.vis.set(m.uid, { x: m.x, y: m.y, bx: 0, by: 0, flash: 0 });
+    for (const m of g.monsters) this.vis.set(m.uid, { x: m.x, y: m.y, bx: 0, by: 0, flash: 0, face: m.x > g.p.x ? -1 : 1 });
     Object.assign(this.pv, { x: g.p.x, y: g.p.y, bx: 0, by: 0 });
     const c = this.world(g.p.x, g.p.y);
     this.cam.snap(c.x, c.y);
@@ -134,6 +302,7 @@ class DungeonView {
       },
     });
     this.panel = mine;
+    this.panelClosable = opts.closable !== false;
     return mine;
   }
 
@@ -156,20 +325,27 @@ class DungeonView {
     this.drainEvents();
     if (g.over) {
       this.auto = null;
+      this.aim = null;
       this.host.store.remove(SAVE_KEY);
-      const msg = g.won ? 'You slew the dragon and escaped!' : `Slain by ${g.deathBy} on floor ${g.floor}.`;
-      this.host.finish(msg, g.score(), { won: g.won });
+      if (!this.ended) {
+        this.ended = true;
+        const earned = this.recordRun(g);
+        setTimeout(() => this.showSummary(g, earned), g.won ? 1100 : 800);
+      }
     } else {
       if (g.turn % 10 === 0) this.save();
       if (g.perkChoices && !(this.panel && !this.panel.closed)) {
         this.auto = null;
+        this.aim = null;
         this.showPerks();
       }
+      if (this.aim) this.refreshAim();
     }
     this.refreshControls();
   }
 
   step(dir) {
+    this.aim = null;
     const [dx, dy] = DIRS[dir];
     this.act(() => this.g.move(dx, dy));
   }
@@ -182,29 +358,31 @@ class DungeonView {
       this.refreshControls();
       return;
     }
+    this.aim = null;
     this.act(() => this.g.useItem(i));
   }
 
   startExplore() {
     if (this.busy) return;
+    this.aim = null;
     const g = this.g;
     const near = g.visibleMonsters().filter((m) => m.awake && Math.abs(m.x - g.p.x) + Math.abs(m.y - g.p.y) <= 6);
     if (near.length) {
       this.host.toast('Enemies nearby!');
+      this.refreshControls();
       return;
     }
     if (g.explorePath()) {
       this.auto = { kind: 'explore', seen: this.visibleIds() };
       this.autoT = 0;
-      return;
-    }
-    if (g.stairs && g.explored[idx(g.stairs.x, g.stairs.y)]) {
+    } else if (g.stairs && g.explored[idx(g.stairs.x, g.stairs.y)]) {
       this.host.toast('Floor explored: walking to the stairs');
       this.auto = { kind: 'stairs', seen: this.visibleIds() };
       this.autoT = 0;
-      return;
+    } else {
+      this.host.toast(g.floor === MAX_FLOOR ? 'Nothing left to explore. Find the dragon!' : 'Nothing more to explore here.');
     }
-    this.host.toast(g.floor === MAX_FLOOR ? 'Nothing left to explore. Find the dragon!' : 'Nothing more to explore here.');
+    this.refreshControls();
   }
 
   visibleIds() {
@@ -248,6 +426,10 @@ class DungeonView {
       this.describe(tx, ty);
       return;
     }
+    if (this.aim) {
+      this.aimTap(tx, ty);
+      return;
+    }
     const dx = tx - g.p.x, dy = ty - g.p.y;
     if (dx === 0 && dy === 0) {
       this.act(() => g.wait());
@@ -255,6 +437,12 @@ class DungeonView {
     }
     if (Math.abs(dx) + Math.abs(dy) === 1) {
       this.act(() => g.move(dx, dy));
+      return;
+    }
+    // with a bow, tapping an enemy in range aims at it
+    const m = g.isVisible(tx, ty) && g.monsterAt(tx, ty);
+    if (m && g.canShoot(m)) {
+      this.startShoot(m.uid);
       return;
     }
     if (!g.explored[idx(tx, ty)]) return;
@@ -273,17 +461,169 @@ class DungeonView {
     const vis = g.isVisible(tx, ty);
     const m = vis && g.monsterAt(tx, ty);
     const o = g.itemAt(tx, ty);
-    let msg;
-    if (m) msg = `${m.boss ? '' : 'A '}${m.name}: HP ${Math.max(0, m.hp)}/${m.maxhp}, hits ${m.lo}-${m.hi}${m.awake ? '' : ' (asleep)'}`;
-    else if (g.isMerchant(tx, ty)) msg = 'A travelling merchant. Bump into them to trade.';
-    else if (o) msg = `${itemName(o.item)}: ${itemDesc(o.item)}`;
-    else if (g.stairs && tx === g.stairs.x && ty === g.stairs.y) msg = 'Stairs down.';
-    else {
+    let info;
+    if (m) {
+      const status = [m.awake ? '' : 'asleep', m.frozen ? 'frozen' : '', m.burn ? 'burning' : ''].filter(Boolean).join(', ');
+      info = {
+        title: m.boss ? m.name : m.name[0].toUpperCase() + m.name.slice(1),
+        text: `HP ${Math.max(0, m.hp)}/${m.maxhp} · hits ${m.lo}-${m.hi}${status ? ' · ' + status : ''}`,
+        canvas: baked(`m_${m.type}`),
+        color: m.boss ? '#ff5555' : '#e6edf3',
+      };
+    } else if (g.isMerchant(tx, ty)) {
+      info = { title: 'Merchant', text: 'Bump into them to trade.', canvas: baked('merchant') };
+    } else if (o) {
+      const r = rarityOf(o.item);
+      info = { title: itemName(o.item), text: itemDesc(o.item), canvas: itemCanvas(o.item), color: isGear(o.item) ? r.color : '#e6edf3' };
+    } else if (g.stairs && tx === g.stairs.x && ty === g.stairs.y) {
+      info = { title: 'Stairs down', text: `Leads to floor ${g.floor + 1}.` };
+    } else {
       const tr = g.trapAt(tx, ty);
       const t = g.tile(tx, ty);
-      msg = tr && tr.known ? `A ${tr.type} trap.` : t === T.LAVA ? 'Lava. It burns.' : t === T.LOCKED ? 'A locked vault door.' : t === T.DOOR ? 'A door.' : t === T.WALL ? 'Rock.' : 'Floor.';
+      const msg = tr && tr.known ? `A ${tr.type} trap.` : t === T.LAVA ? 'Lava. It burns.' : t === T.LOCKED ? 'A locked vault door. Find the key.' : t === T.DOOR ? 'A door.' : t === T.WALL ? 'Solid rock.' : 'Floor.';
+      info = { title: msg, text: '' };
+      if (tr && tr.known) info.canvas = baked(TRAP_SPRITES[tr.type]);
     }
-    this.host.toast(msg, 2200);
+    this.info = { ...info, t: 0, life: 2.6 };
+  }
+
+  // ---------------------------------------------------------------- aiming (bows, spells, wands)
+  startShoot(uid = null) {
+    if (this.busy) return;
+    const g = this.g, p = g.p;
+    if (!p.ranged) {
+      this.host.toast('You have no bow. Find one or buy one!');
+      return;
+    }
+    if (!p.arrows) {
+      this.host.toast('Out of arrows!');
+      return;
+    }
+    const targets = g.shootTargets();
+    if (!targets.length) {
+      this.host.toast('No enemy in range');
+      return;
+    }
+    this.auto = null;
+    this.aim = { mode: 'shoot', targets: targets.map((m) => m.uid), sel: uid && targets.some((m) => m.uid === uid) ? uid : targets[0].uid };
+    this.refreshControls();
+  }
+
+  /** Pick a spell (or a wand from the bag) to cast. */
+  selectSpell(id, wand = null) {
+    if (this.busy) return;
+    const g = this.g, sp = SPELLS[id];
+    if (wand === null && g.p.mp < g.spellCost(id)) {
+      this.host.toast(`Not enough mana for ${sp.name}`);
+      return;
+    }
+    this.auto = null;
+    if (sp.aim === 'self') {
+      this.aim = null;
+      this.act(() => g.cast(id, null, { wand }));
+      return;
+    }
+    if (sp.aim === 'tile') {
+      this.aim = { mode: 'tile', spell: id, wand, tile: null };
+      this.refreshAim();
+      this.refreshControls();
+      return;
+    }
+    const targets = g.spellTargets(id);
+    if (!targets.length) {
+      this.host.toast('No enemy in range');
+      return;
+    }
+    this.aim = { mode: 'spell', spell: id, wand, targets: targets.map((m) => m.uid), sel: targets[0].uid };
+    this.refreshControls();
+  }
+
+  /** Re-check targets after something changed (a shot, monsters moving). */
+  refreshAim() {
+    const g = this.g, a = this.aim;
+    if (!a) return;
+    if (a.mode === 'tile') {
+      a.tiles = [];
+      const R = SPELLS.blink.range;
+      for (let y = g.p.y - R; y <= g.p.y + R; y++) for (let x = g.p.x - R; x <= g.p.x + R; x++) if (g.canBlinkTo(x, y)) a.tiles.push([x, y]);
+      if (a.tile && !g.canBlinkTo(a.tile.x, a.tile.y)) a.tile = null;
+      return;
+    }
+    const list = a.mode === 'shoot' ? g.shootTargets() : g.spellTargets(a.spell);
+    a.targets = list.map((m) => m.uid);
+    if (!a.targets.length) {
+      this.aim = null;
+      return;
+    }
+    if (!a.targets.includes(a.sel)) a.sel = a.targets[0];
+  }
+
+  aimTap(tx, ty) {
+    const g = this.g, a = this.aim;
+    if (a.mode === 'tile') {
+      if (g.canBlinkTo(tx, ty)) {
+        if (a.tile && a.tile.x === tx && a.tile.y === ty) this.fireAim();
+        else {
+          a.tile = { x: tx, y: ty };
+          this.refreshControls();
+        }
+      } else this.cancelAim();
+      return;
+    }
+    const m = g.isVisible(tx, ty) && g.monsterAt(tx, ty);
+    if (m && a.targets.includes(m.uid)) {
+      if (a.sel === m.uid) this.fireAim();
+      else {
+        a.sel = m.uid;
+        this.refreshControls();
+      }
+      return;
+    }
+    this.cancelAim();
+  }
+
+  nextTarget() {
+    const a = this.aim;
+    if (!a || !a.targets || a.targets.length < 2) return;
+    a.sel = a.targets[(a.targets.indexOf(a.sel) + 1) % a.targets.length];
+    this.refreshControls();
+  }
+
+  fireAim() {
+    const g = this.g, a = this.aim;
+    if (!a || this.busy) return;
+    if (a.mode === 'shoot') {
+      this.act(() => g.shoot(a.sel));
+      // keep aiming for follow-up shots
+      if (this.aim && (!g.p.arrows || !g.shootTargets().length)) this.aim = null;
+    } else if (a.mode === 'tile') {
+      if (!a.tile) return;
+      this.aim = null;
+      this.act(() => g.cast(a.spell, a.tile, { wand: a.wand }));
+    } else {
+      this.aim = null;
+      this.act(() => g.cast(a.spell, a.sel, { wand: a.wand }));
+    }
+    this.refreshControls();
+  }
+
+  cancelAim() {
+    this.aim = null;
+    this.refreshControls();
+  }
+
+  aimLabel() {
+    const g = this.g, a = this.aim;
+    if (a.mode === 'tile') return a.tile ? 'Blink here? Tap again or Fire' : 'Tap a glowing spot to blink';
+    const m = g.monsters.find((mm) => mm.uid === a.sel);
+    if (!m) return '';
+    if (a.mode === 'shoot') {
+      const [lo, hi] = g.shotDamage();
+      return `🏹 ${m.name} · ${Math.round(g.hitChance(m) * 100)}% · ${lo}–${hi}`;
+    }
+    const sp = SPELLS[a.spell];
+    const cost = a.wand !== null ? 'wand' : `${g.spellCost(a.spell)} mana`;
+    return `${sp.name} → ${m.name} · ${cost}`;
   }
 
   // ---------------------------------------------------------------- events → animation
@@ -294,6 +634,7 @@ class DungeonView {
       switch (e.t) {
         case 'attack': {
           const dx = e.x - g.p.x, dy = e.y - g.p.y;
+          if (dx) this.pv.face = Math.sign(dx);
           this.pv.bx = dx * 0.35;
           this.pv.by = dy * 0.35;
           break;
@@ -308,10 +649,17 @@ class DungeonView {
           if (e.crit) this.fx.shake(3, 0.12);
           break;
         }
+        case 'mmiss': {
+          const c = at(e.x, e.y);
+          this.fx.text(c.x, c.y - ts * 0.3, 'miss', '#8b949e', { size: 14 });
+          break;
+        }
         case 'kill': {
           const c = at(e.x, e.y);
-          this.fx.burst(c.x, c.y, { n: e.boss ? 60 : 18, color: e.color, speed: ts * 4, life: 0.7, size: 4 });
-          this.ghosts.push({ x: e.x, y: e.y, color: e.color, t: 0.35 });
+          const key = `m_${e.type}`;
+          for (const col of spriteColors(key)) this.fx.burst(c.x, c.y, { n: e.boss ? 24 : 7, color: col, speed: ts * 4, life: 0.7, size: Math.max(3, ts / 12) });
+          const v = this.vis.get(e.uid);
+          this.ghosts.push({ x: e.x, y: e.y, key, size: ts * (e.type === 'dragon' ? 1.6 : e.boss ? 1.3 : 1), flip: v ? v.face < 0 : false, t: 0.4 });
           this.vis.delete(e.uid);
           if (e.boss) this.fx.shake(10, 0.5);
           break;
@@ -329,10 +677,18 @@ class DungeonView {
           this.fx.text(c.x, c.y - ts * 0.3, 'miss', '#8b949e', { size: 14 });
           break;
         }
+        case 'block': {
+          const c = at(g.p.x, g.p.y);
+          this.fx.text(c.x, c.y - ts * 0.4, 'BLOCKED', '#ffd54f', { size: 16 });
+          this.fx.burst(c.x, c.y, { n: 20, color: '#ffd54f', speed: ts * 3, life: 0.5 });
+          A.play('click');
+          break;
+        }
         case 'mattack': {
           const m = g.monsters.find((mm) => mm.uid === e.uid);
           const v = this.vis.get(e.uid);
           if (m && v) {
+            if (g.p.x !== m.x) v.face = Math.sign(g.p.x - m.x);
             v.bx = (g.p.x - m.x) * 0.35;
             v.by = (g.p.y - m.y) * 0.35;
           }
@@ -346,6 +702,21 @@ class DungeonView {
             A.play('pickup');
           }
           break;
+        case 'mana': {
+          const c = at(g.p.x, g.p.y);
+          this.fx.text(c.x, c.y - ts * 0.3, `+${e.n}`, '#64b5f6', { size: 18 });
+          this.fx.burst(c.x, c.y, { n: 12, color: '#64b5f6', speed: ts * 2, life: 0.6 });
+          A.play('pickup');
+          break;
+        }
+        case 'surge':
+        case 'learn': {
+          const c = at(g.p.x, g.p.y);
+          this.fx.burst(c.x, c.y, { n: 36, color: '#64b5f6', speed: ts * 4, life: 0.8 });
+          this.fx.burst(c.x, c.y, { n: 16, color: '#c792ea', speed: ts * 3, life: 0.6 });
+          A.play('level');
+          break;
+        }
         case 'gold': {
           const c = at(e.x, e.y);
           this.fx.text(c.x, c.y - ts * 0.5, `+${e.n}$`, '#ffd54f', { size: 15 });
@@ -355,7 +726,7 @@ class DungeonView {
         case 'pickup':
         case 'buy':
         case 'equip':
-          A.play('pickup');
+          A.play(e.quiet ? 'click' : 'pickup');
           break;
         case 'levelup': {
           const c = at(g.p.x, g.p.y);
@@ -367,7 +738,9 @@ class DungeonView {
         case 'descend':
           this.snapVisuals();
           this.shots = [];
+          this.beams = [];
           this.ghosts = [];
+          this.aim = null;
           this.fx.clear();
           this.host.toast(`Floor ${g.floor}: ${g.theme().name}`);
           this.save();
@@ -378,8 +751,47 @@ class DungeonView {
           A.play('click');
           break;
         case 'bolt':
-          this.shots.push({ ...e, t: 0, dur: 0.16 });
+          this.shots.push({ ...e, t: 0, dur: e.kind === 'arrow' ? 0.14 : 0.2 });
           A.play('shoot');
+          break;
+        case 'ray':
+          this.beams.push({ kind: 'ray', pts: [[e.x0, e.y0], [e.x1, e.y1]], color: e.color, t: 0.35, life: 0.35 });
+          A.play('dash');
+          break;
+        case 'zap':
+          this.beams.push({ kind: 'zap', pts: e.pts, color: '#fff27a', t: 0.4, life: 0.4 });
+          for (const [x, y] of e.pts.slice(1)) {
+            const c = at(x, y);
+            this.fx.burst(c.x, c.y, { n: 10, color: '#fff27a', speed: ts * 3, life: 0.35 });
+          }
+          this.fx.shake(4, 0.15);
+          A.play('explode');
+          break;
+        case 'nova': {
+          const c = at(e.x, e.y);
+          for (let k = 0; k < 40; k++) {
+            const ang = (k / 40) * Math.PI * 2;
+            this.fx.parts.push({ x: c.x, y: c.y, vx: Math.cos(ang) * ts * 3.2, vy: Math.sin(ang) * ts * 3.2, life: 0.45, max: 0.45, size: 6, color: k % 2 ? '#ff7043' : '#ffd54f', gravity: 0, drag: 3 });
+          }
+          this.fx.shake(6, 0.25);
+          A.play('explode');
+          break;
+        }
+        case 'blink': {
+          const a = at(e.x0, e.y0), b = at(e.x1, e.y1);
+          this.fx.burst(a.x, a.y, { n: 24, color: '#c792ea', speed: ts * 3, life: 0.5 });
+          this.fx.burst(b.x, b.y, { n: 24, color: '#c792ea', speed: ts * 3, life: 0.6 });
+          Object.assign(this.pv, { x: g.p.x, y: g.p.y });
+          A.play('dash');
+          break;
+        }
+        case 'freeze': {
+          const c = at(e.x, e.y);
+          this.fx.burst(c.x, c.y, { n: 14, color: '#bdf0ff', speed: ts * 2, life: 0.5, size: 4 });
+          break;
+        }
+        case 'volley':
+          A.play('dash');
           break;
         case 'breath':
           this.shots.push({ ...e, t: 0, dur: 0.35, big: true, color: '#ff7043' });
@@ -448,6 +860,7 @@ class DungeonView {
         }
         case 'shop':
           this.auto = null;
+          this.aim = null;
           this.showShop();
           break;
         case 'bump':
@@ -466,19 +879,31 @@ class DungeonView {
     const g = this.g;
     if (!g) return;
     const k = smooth(22, dt), kb = smooth(14, dt);
+    const ts = this.ts;
     for (const m of g.monsters) {
       let v = this.vis.get(m.uid);
       if (!v) {
-        v = { x: m.x, y: m.y, bx: 0, by: 0, flash: 0 };
+        v = { x: m.x, y: m.y, bx: 0, by: 0, flash: 0, face: 1, ember: 0 };
         this.vis.set(m.uid, v);
       }
+      if (Math.abs(m.x - v.x) > 0.05) v.face = m.x > v.x ? 1 : -1;
       v.x += (m.x - v.x) * k;
       v.y += (m.y - v.y) * k;
       v.bx -= v.bx * kb;
       v.by -= v.by * kb;
       v.flash = Math.max(0, v.flash - dt);
+      // burning monsters shed embers
+      if (m.burn > 0 && g.seen.has(idx(m.x, m.y))) {
+        v.ember = (v.ember || 0) - dt;
+        if (v.ember <= 0) {
+          v.ember = 0.08;
+          const c = this.world(v.x, v.y);
+          this.fx.parts.push({ x: c.x + (Math.random() - 0.5) * ts * 0.6, y: c.y + ts * 0.2, vx: (Math.random() - 0.5) * ts * 0.4, vy: -ts * (1 + Math.random()), life: 0.45, max: 0.45, size: 3 + Math.random() * 3, color: Math.random() < 0.5 ? '#ff7043' : '#ffd54f', gravity: 0, drag: 1 });
+        }
+      }
     }
     const pv = this.pv;
+    if (Math.abs(g.p.x - pv.x) > 0.05) pv.face = g.p.x > pv.x ? 1 : -1;
     pv.x += (g.p.x - pv.x) * k;
     pv.y += (g.p.y - pv.y) * k;
     pv.bx -= pv.bx * kb;
@@ -493,8 +918,15 @@ class DungeonView {
       }
     }
     this.shots = this.shots.filter((s) => !s.done);
+    for (const b of this.beams) b.t -= dt;
+    this.beams = this.beams.filter((b) => b.t > 0);
     for (const gh of this.ghosts) gh.t -= dt;
     this.ghosts = this.ghosts.filter((gh) => gh.t > 0);
+    if (this.info) {
+      this.info.life -= dt;
+      this.info.t = Math.min(this.info.life, this.info.t + dt);
+      if (this.info.life <= 0) this.info = null;
+    }
     if (this.marker) {
       this.marker.t -= dt;
       if (this.marker.t <= 0) this.marker = null;
@@ -520,9 +952,12 @@ class DungeonView {
     if (!g) return;
     const ts = this.ts;
     const th = THEMES[themeFor(g.floor)];
+    this.theme = th;
 
     ctx.save();
-    this.cam.apply(ctx, w, h, this.fx.sx, this.fx.sy);
+    // whole-pixel camera so tiles line up without seams
+    ctx.translate(Math.round(w / 2 - this.cam.x + this.fx.sx), Math.round(h / 2 - this.cam.y + this.fx.sy));
+    ctx.imageSmoothingEnabled = false;
     const x0 = Math.max(0, Math.floor((this.cam.x - w / 2) / ts) - 1);
     const y0 = Math.max(0, Math.floor((this.cam.y - h / 2) / ts) - 1);
     const x1 = Math.min(W - 1, Math.ceil((this.cam.x + w / 2) / ts) + 1);
@@ -536,18 +971,35 @@ class DungeonView {
       }
     }
 
-    // items, traps, stairs, merchant (on explored tiles)
-    if (g.stairs && g.explored[idx(g.stairs.x, g.stairs.y)]) this.drawStairs(ctx, g.stairs.x * ts, g.stairs.y * ts);
-    for (const t of g.traps) if (t.known && g.explored[idx(t.x, t.y)]) this.drawTrap(ctx, t);
+    // stairs, traps, items, merchant (on explored tiles)
+    const frame = Math.floor(this.time * 2) % 2;
+    if (g.stairs && g.explored[idx(g.stairs.x, g.stairs.y)]) this.tileSprite(ctx, 'stairs', g.stairs.x, g.stairs.y, th.floorPal);
+    for (const t of g.traps) {
+      if (t.known && g.explored[idx(t.x, t.y)]) drawSprite(ctx, TRAP_SPRITES[t.type] || 'tele', t.x * ts + ts / 2, t.y * ts + ts / 2, ts);
+    }
     for (const o of g.items) if (g.explored[idx(o.x, o.y)]) this.drawItem(ctx, o.item, o.x * ts + ts / 2, o.y * ts + ts / 2, ts);
-    if (g.merchant && g.explored[idx(g.merchant.x, g.merchant.y)]) this.drawMerchant(ctx, g.merchant.x * ts + ts / 2, g.merchant.y * ts + ts / 2);
+    if (g.merchant && g.explored[idx(g.merchant.x, g.merchant.y)]) {
+      this.shadow(ctx, g.merchant.x * ts + ts / 2, g.merchant.y * ts + ts * 0.9, ts * 0.3);
+      drawSprite(ctx, 'merchant', g.merchant.x * ts + ts / 2, g.merchant.y * ts + ts / 2, ts, { frame });
+    }
 
-    // fog over remembered-but-not-visible tiles
-    ctx.fillStyle = 'rgba(5,6,10,0.58)';
+    // fog over remembered tiles; visible tiles fade with distance from the hero
+    const px = this.pv.x, py = this.pv.y;
+    const R = g.fovRadius();
     for (let y = y0; y <= y1; y++) {
       for (let x = x0; x <= x1; x++) {
         const i = idx(x, y);
-        if (g.explored[i] && !g.seen.has(i)) ctx.fillRect(x * ts, y * ts, ts, ts);
+        if (!g.explored[i]) continue;
+        let a;
+        if (!g.seen.has(i)) a = 0.62;
+        else {
+          const d = Math.hypot(x - px, y - py);
+          a = clamp((d - 2.5) / (R + 1), 0, 1) * 0.42;
+        }
+        if (a > 0.01) {
+          ctx.fillStyle = `rgba(4,5,9,${a})`;
+          ctx.fillRect(x * ts, y * ts, ts, ts);
+        }
       }
     }
 
@@ -560,16 +1012,18 @@ class DungeonView {
       ctx.globalAlpha = 1;
     }
 
+    if (this.aim) this.drawAimUnder(ctx, g);
+
+    // dying monsters: white silhouette that swells and fades
     for (const gh of this.ghosts) {
-      ctx.globalAlpha = gh.t / 0.35;
-      circle(ctx, gh.x * ts + ts / 2, gh.y * ts + ts / 2, ts * 0.38 * (1 + (0.35 - gh.t)), gh.color);
+      const k = gh.t / 0.4;
+      blit(ctx, baked(gh.key, { silhouette: '#ffffff' }), gh.x * ts + ts / 2, gh.y * ts + ts / 2 - (1 - k) * ts * 0.2, gh.size * (1 + (1 - k) * 0.3), { flip: gh.flip, alpha: k * 0.8 });
     }
-    ctx.globalAlpha = 1;
 
     for (const m of g.monsters) {
       if (!g.seen.has(idx(m.x, m.y))) continue;
-      const v = this.vis.get(m.uid) || { x: m.x, y: m.y, bx: 0, by: 0, flash: 0 };
-      this.drawMonster(ctx, m, (v.x + v.bx) * ts + ts / 2, (v.y + v.by) * ts + ts / 2, v.flash);
+      const v = this.vis.get(m.uid) || { x: m.x, y: m.y, bx: 0, by: 0, flash: 0, face: 1 };
+      this.drawMonster(ctx, m, (v.x + v.bx) * ts + ts / 2, (v.y + v.by) * ts + ts / 2, v);
     }
     this.drawPlayer(ctx, g, (this.pv.x + this.pv.bx) * ts + ts / 2, (this.pv.y + this.pv.by) * ts + ts / 2);
 
@@ -580,253 +1034,245 @@ class DungeonView {
       if (s.big) {
         for (let k = 0; k < 3; k++) this.fx.burst(x, y, { n: 2, color: k ? '#ffd54f' : '#ff5555', speed: ts * 1.5, life: 0.35, size: 6 });
         circle(ctx, x, y, ts * 0.35, '#ffb74d');
+      } else if (s.kind === 'arrow') {
+        drawSprite(ctx, 'arrow', x, y, ts * 0.9, { rot: Math.atan2(b.y - a.y, b.x - a.x) });
       } else {
-        ctx.strokeStyle = s.color;
-        ctx.lineWidth = 3;
-        ctx.beginPath();
-        const tx = a.x + (b.x - a.x) * Math.max(0, t - 0.25), ty = a.y + (b.y - a.y) * Math.max(0, t - 0.25);
-        ctx.moveTo(tx, ty);
-        ctx.lineTo(x, y);
-        ctx.stroke();
-        circle(ctx, x, y, 4, s.color);
+        // magic orb with a short glowing trail
+        this.fx.burst(x, y, { n: 1, color: s.color, speed: ts * 0.6, life: 0.25, size: 4 });
+        circle(ctx, x, y, ts * 0.16, s.color);
+        circle(ctx, x, y, ts * 0.08, '#fff6d0');
       }
     }
+    for (const b of this.beams) this.drawBeam(ctx, b);
+    if (this.aim) this.drawAimOver(ctx, g);
 
     this.fx.draw(ctx);
     ctx.restore();
 
     this.drawHud(ctx, g, w, h);
+    if (this.info) this.drawInfo(ctx, w);
+  }
+
+  drawBeam(ctx, b) {
+    const ts = this.ts;
+    const a = b.t / b.life;
+    const pts = b.pts.map(([x, y]) => this.world(x, y));
+    ctx.save();
+    ctx.globalAlpha = a;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    for (const [width, col] of [[ts * 0.32, b.color], [ts * 0.12, '#ffffff']]) {
+      ctx.strokeStyle = col;
+      ctx.lineWidth = width;
+      ctx.beginPath();
+      ctx.moveTo(pts[0].x, pts[0].y);
+      for (let i = 1; i < pts.length; i++) {
+        if (b.kind === 'zap') {
+          // jagged lightning between hops
+          const p0 = pts[i - 1], p1 = pts[i];
+          for (let k = 1; k <= 4; k++) {
+            const f = k / 5;
+            const j = (Math.sin(this.time * 60 + i * 7 + k * 3) * ts) / 4;
+            ctx.lineTo(p0.x + (p1.x - p0.x) * f + j, p0.y + (p1.y - p0.y) * f - j);
+          }
+        }
+        ctx.lineTo(pts[i].x, pts[i].y);
+      }
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  /** Aim helpers drawn under creatures: blink spots, frost-ray line. */
+  drawAimUnder(ctx, g) {
+    const ts = this.ts, a = this.aim;
+    const pulse = 0.5 + 0.5 * Math.sin(this.time * 6);
+    if (a.mode === 'tile') {
+      ctx.fillStyle = `rgba(120,230,255,${0.22 + 0.12 * pulse})`;
+      ctx.strokeStyle = `rgba(170,240,255,${0.55 + 0.35 * pulse})`;
+      ctx.lineWidth = 2;
+      for (const [x, y] of a.tiles || []) {
+        ctx.fillRect(x * ts + 3, y * ts + 3, ts - 6, ts - 6);
+        ctx.strokeRect(x * ts + 3, y * ts + 3, ts - 6, ts - 6);
+      }
+      return;
+    }
+    const m = g.monsters.find((mm) => mm.uid === a.sel);
+    if (!m) return;
+    const line = a.spell === 'frost' ? g.rayTiles(g.p.x, g.p.y, m.x, m.y, SPELLS.frost.range)
+      : a.mode === 'shoot' && g.p.ranged && g.p.ranged.pierce ? g.rayTiles(g.p.x, g.p.y, m.x, m.y, g.bowRange()) : null;
+    if (line) {
+      ctx.fillStyle = a.spell === 'frost' ? 'rgba(127,216,255,0.18)' : 'rgba(255,255,255,0.1)';
+      for (const [x, y] of line) ctx.fillRect(x * ts, y * ts, ts, ts);
+    }
+  }
+
+  /** Reticle and target markers on top of everything. */
+  drawAimOver(ctx, g) {
+    const ts = this.ts, a = this.aim;
+    const col = a.mode === 'shoot' ? '#ffd54f' : SPELLS[a.spell].color;
+    const pulse = 0.5 + 0.5 * Math.sin(this.time * 6);
+    const reticle = (cx, cy, s) => {
+      const r = s / 2, L = s * 0.28;
+      ctx.strokeStyle = col;
+      ctx.lineWidth = Math.max(2, ts / 16);
+      ctx.beginPath();
+      for (const [sx, sy] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) {
+        ctx.moveTo(cx + sx * r, cy + sy * (r - L));
+        ctx.lineTo(cx + sx * r, cy + sy * r);
+        ctx.lineTo(cx + sx * (r - L), cy + sy * r);
+      }
+      ctx.stroke();
+    };
+    if (a.mode === 'tile') {
+      if (a.tile) reticle(a.tile.x * ts + ts / 2, a.tile.y * ts + ts / 2, ts * (1.05 + pulse * 0.1));
+      return;
+    }
+    for (const uid of a.targets) {
+      const v = this.vis.get(uid);
+      if (!v) continue;
+      const c = this.world(v.x, v.y);
+      if (uid === a.sel) {
+        reticle(c.x, c.y, ts * (1.1 + pulse * 0.12));
+        const m = g.monsters.find((mm) => mm.uid === uid);
+        if (m && a.mode === 'shoot') {
+          const s = `${Math.round(g.hitChance(m) * 100)}%`;
+          fillRound(ctx, c.x - ts * 0.42, c.y + ts * 0.62, ts * 0.84, ts * 0.36, 6, 'rgba(13,17,23,0.85)');
+          text(ctx, s, c.x, c.y + ts * 0.8, { size: Math.max(12, ts * 0.24), color: col });
+        }
+      } else {
+        ctx.globalAlpha = 0.55;
+        circle(ctx, c.x, c.y - ts * 0.62, ts * 0.07, col);
+        ctx.globalAlpha = 1;
+      }
+    }
+  }
+
+  tileSprite(ctx, key, x, y, base, opts = {}) {
+    const ts = this.ts;
+    blit(ctx, baked(key, { base, cacheKey: `${this.theme.name}|${base === this.theme.wallPal ? 'w' : 'f'}`, frame: opts.frame || 0 }), x * ts + ts / 2, y * ts + ts / 2, ts, opts);
   }
 
   drawTile(ctx, g, th, x, y, t) {
-    const ts = this.ts, px = x * ts, py = y * ts;
     if (t === T.WALL) {
-      ctx.fillStyle = th.wall;
-      ctx.fillRect(px, py, ts, ts);
       const below = g.tile(x, y + 1);
-      ctx.fillStyle = th.wallTop;
-      ctx.fillRect(px + 1, py + 1, ts - 2, below === T.WALL ? ts - 2 : ts * 0.62);
+      this.tileSprite(ctx, below === T.WALL || below === undefined ? 'wall' : 'wallface', x, y, th.wallPal);
       return;
     }
-    ctx.fillStyle = (x + y) % 2 ? th.floor : th.floor2;
-    ctx.fillRect(px, py, ts, ts);
-    const hsh = (x * 73856093) ^ (y * 19349663);
-    if ((hsh & 7) === 0) {
-      ctx.fillStyle = th.dot;
-      ctx.fillRect(px + (hsh >>> 4) % (ts - 6) + 2, py + (hsh >>> 9) % (ts - 6) + 2, 3, 3);
-    }
+    const hsh = ((x * 73856093) ^ (y * 19349663)) >>> 0;
+    const v = hsh % 20;
+    this.tileSprite(ctx, v < 13 ? 'floor' : v < 19 ? 'floor2' : 'floor3', x, y, th.floorPal);
     if (t === T.LAVA) {
-      const p = 0.5 + 0.5 * Math.sin(this.time * 2.5 + x * 1.7 + y * 1.3);
-      ctx.fillStyle = '#b3361a';
-      ctx.fillRect(px, py, ts, ts);
-      ctx.fillStyle = `rgba(255,170,60,${0.25 + p * 0.4})`;
-      ctx.beginPath();
-      ctx.arc(px + ts * (0.3 + 0.4 * p), py + ts * 0.5, ts * 0.22, 0, Math.PI * 2);
-      ctx.fill();
+      this.tileSprite(ctx, 'lava', x, y, th.floorPal, { frame: Math.floor(this.time * 1.6 + (x + y) * 0.37) % 2 });
     } else if (t === T.DOOR || t === T.LOCKED) {
-      const col = t === T.LOCKED ? '#a8842c' : '#7a5230';
-      fillRound(ctx, px + ts * 0.12, py + ts * 0.08, ts * 0.76, ts * 0.84, 4, col);
-      ctx.fillStyle = shade(col, -0.35);
-      ctx.fillRect(px + ts * 0.36, py + ts * 0.1, 2, ts * 0.8);
-      ctx.fillRect(px + ts * 0.62, py + ts * 0.1, 2, ts * 0.8);
-      if (t === T.LOCKED) {
-        circle(ctx, px + ts / 2, py + ts * 0.45, ts * 0.1, '#2a1d0c');
-        ctx.fillStyle = '#2a1d0c';
-        ctx.fillRect(px + ts / 2 - 2, py + ts * 0.45, 4, ts * 0.2);
-      } else circle(ctx, px + ts * 0.74, py + ts * 0.5, ts * 0.05, '#e0c080');
+      this.tileSprite(ctx, t === T.LOCKED ? 'locked' : 'door', x, y, th.floorPal);
     } else if (t === T.OPEN) {
-      ctx.fillStyle = '#7a5230';
       const horiz = g.tile(x - 1, y) === T.WALL && g.tile(x + 1, y) === T.WALL;
-      if (horiz) {
-        ctx.fillRect(px, py, ts * 0.12, ts);
-        ctx.fillRect(px + ts * 0.88, py, ts * 0.12, ts);
-      } else {
-        ctx.fillRect(px, py, ts, ts * 0.12);
-        ctx.fillRect(px, py + ts * 0.88, ts, ts * 0.12);
-      }
+      this.tileSprite(ctx, 'open', x, y, th.floorPal, { rot: horiz ? 0 : Math.PI / 2 });
     }
   }
 
-  drawStairs(ctx, px, py) {
-    const ts = this.ts;
-    ctx.fillStyle = '#0c0a08';
-    ctx.fillRect(px + 2, py + 2, ts - 4, ts - 4);
-    for (let k = 0; k < 4; k++) {
-      ctx.fillStyle = shade('#ffd54f', -0.15 * k);
-      ctx.fillRect(px + 4 + k * ts * 0.08, py + 5 + k * ts * 0.22, ts - 8 - k * ts * 0.16, ts * 0.13);
-    }
-  }
-
-  drawTrap(ctx, t) {
-    const ts = this.ts, cx = t.x * ts + ts / 2, cy = t.y * ts + ts / 2;
-    if (t.type === 'spike') {
-      ctx.fillStyle = '#9aa4b2';
-      for (const [ox, oy] of [[-0.2, -0.15], [0.2, -0.15], [0, 0.18]]) {
-        ctx.beginPath();
-        ctx.moveTo(cx + ox * ts - ts * 0.1, cy + oy * ts + ts * 0.1);
-        ctx.lineTo(cx + ox * ts, cy + oy * ts - ts * 0.12);
-        ctx.lineTo(cx + ox * ts + ts * 0.1, cy + oy * ts + ts * 0.1);
-        ctx.fill();
-      }
-    } else if (t.type === 'alarm') {
-      circle(ctx, cx, cy, ts * 0.2, '#d29922');
-      circle(ctx, cx, cy + ts * 0.18, ts * 0.06, '#d29922');
-    } else {
-      ctx.strokeStyle = '#c792ea';
-      ctx.lineWidth = 3;
-      ctx.beginPath();
-      ctx.arc(cx, cy, ts * 0.28, 0, Math.PI * 2);
-      ctx.stroke();
-    }
+  shadow(ctx, cx, cy, r) {
+    ctx.fillStyle = 'rgba(0,0,0,0.35)';
+    ctx.beginPath();
+    ctx.ellipse(cx, cy, r, r * 0.35, 0, 0, Math.PI * 2);
+    ctx.fill();
   }
 
   drawItem(ctx, it, cx, cy, ts) {
-    const s = ts * 0.32;
-    const bob = Math.sin(this.time * 3 + cx * 0.1) * ts * 0.03;
-    cy += bob;
-    switch (it.kind) {
-      case 'gold':
-        circle(ctx, cx - s * 0.4, cy + s * 0.25, s * 0.38, '#c99a2e');
-        circle(ctx, cx + s * 0.35, cy + s * 0.3, s * 0.38, '#e0b13a');
-        circle(ctx, cx, cy - s * 0.2, s * 0.42, '#ffd54f');
-        break;
-      case 'key':
-        ctx.strokeStyle = '#ffd54f';
-        ctx.lineWidth = Math.max(2, ts * 0.07);
-        ctx.beginPath();
-        ctx.arc(cx - s * 0.45, cy, s * 0.35, 0, Math.PI * 2);
-        ctx.moveTo(cx - s * 0.1, cy);
-        ctx.lineTo(cx + s * 0.9, cy);
-        ctx.lineTo(cx + s * 0.9, cy + s * 0.35);
-        ctx.moveTo(cx + s * 0.55, cy);
-        ctx.lineTo(cx + s * 0.55, cy + s * 0.3);
-        ctx.stroke();
-        break;
-      case 'potion':
-      case 'elixir': {
-        const col = CONSUMABLES[it.kind].color;
-        circle(ctx, cx, cy + s * 0.25, s * 0.62, col);
-        ctx.fillStyle = col;
-        ctx.fillRect(cx - s * 0.2, cy - s * 0.75, s * 0.4, s * 0.6);
-        ctx.fillStyle = '#c9b08a';
-        ctx.fillRect(cx - s * 0.25, cy - s * 0.95, s * 0.5, s * 0.25);
-        circle(ctx, cx - s * 0.2, cy + s * 0.1, s * 0.15, 'rgba(255,255,255,0.6)');
-        break;
-      }
-      case 'fireball':
-      case 'teleport':
-      case 'mapping': {
-        const col = CONSUMABLES[it.kind].color;
-        fillRound(ctx, cx - s * 0.7, cy - s * 0.55, s * 1.4, s * 1.1, 3, '#efe3c2');
-        ctx.fillStyle = col;
-        ctx.fillRect(cx - s * 0.7, cy - s * 0.12, s * 1.4, s * 0.24);
-        circle(ctx, cx - s * 0.7, cy, s * 0.55, '#d8c8a0');
-        circle(ctx, cx + s * 0.7, cy, s * 0.55, '#d8c8a0');
-        break;
-      }
-      case 'weapon': {
-        ctx.save();
-        ctx.translate(cx, cy);
-        ctx.rotate(-Math.PI / 4);
-        if (it.affix) {
-          ctx.shadowColor = it.affix === 'flaming' ? '#ff7043' : it.affix === 'vampiric' ? '#e06c75' : '#4dd0e1';
-          ctx.shadowBlur = 10;
-        }
-        ctx.fillStyle = '#d8dee9';
-        ctx.fillRect(-s * 0.12, -s * 1.1, s * 0.24, s * 1.5);
-        ctx.fillStyle = '#a8842c';
-        ctx.fillRect(-s * 0.45, s * 0.35, s * 0.9, s * 0.16);
-        ctx.fillStyle = '#6b4a2b';
-        ctx.fillRect(-s * 0.1, s * 0.5, s * 0.2, s * 0.5);
-        ctx.restore();
-        break;
-      }
-      case 'armor': {
-        const col = it.affix ? '#81c784' : '#8fa1b3';
-        ctx.fillStyle = col;
-        ctx.beginPath();
-        ctx.moveTo(cx - s * 0.8, cy - s * 0.7);
-        ctx.lineTo(cx + s * 0.8, cy - s * 0.7);
-        ctx.lineTo(cx + s * 0.7, cy + s * 0.2);
-        ctx.lineTo(cx, cy + s * 0.9);
-        ctx.lineTo(cx - s * 0.7, cy + s * 0.2);
-        ctx.closePath();
-        ctx.fill();
-        ctx.fillStyle = shade(col, -0.3);
-        ctx.fillRect(cx - s * 0.08, cy - s * 0.6, s * 0.16, s * 1.3);
-        break;
-      }
-      default:
-        circle(ctx, cx, cy, s * 0.5, '#fff');
-    }
-  }
-
-  drawMerchant(ctx, cx, cy) {
-    const ts = this.ts;
-    circle(ctx, cx, cy + ts * 0.05, ts * 0.4, '#6d3fa0');
-    circle(ctx, cx, cy - ts * 0.12, ts * 0.22, '#e9c9a8');
-    text(ctx, '$', cx, cy + ts * 0.22, { size: ts * 0.32, color: '#ffd54f' });
-  }
-
-  drawMonster(ctx, m, cx, cy, flash) {
-    const ts = this.ts;
-    const r = ts * (m.boss ? 0.48 : 0.36);
-    const breathe = m.awake ? Math.sin(this.time * 6 + m.uid) * ts * 0.02 : 0;
-    ctx.globalAlpha = 0.35;
-    circle(ctx, cx, cy + r * 0.85, r * 0.8, '#000');
-    ctx.globalAlpha = 1;
-    circle(ctx, cx, cy + breathe, r, shade(m.color, -0.25));
-    circle(ctx, cx, cy + breathe - r * 0.08, r * 0.86, m.color);
-    if (flash > 0) {
-      ctx.globalAlpha = Math.min(1, flash * 6);
-      circle(ctx, cx, cy, r, '#ffffff');
+    const bob = Math.sin(this.time * 3 + cx * 0.1) * ts * 0.04;
+    this.shadow(ctx, cx, cy + ts * 0.3, ts * 0.22);
+    const r = rarityOf(it);
+    if (isGear(it) ? r.rank > 0 : it.kind === 'wand' || it.kind === 'spellbook') {
+      // magic items glow in their rarity colour
+      ctx.globalAlpha = (0.2 + 0.06 * r.rank) + 0.15 * Math.sin(this.time * 4 + cx);
+      circle(ctx, cx, cy + bob, ts * (0.36 + 0.03 * r.rank), it.kind === 'spellbook' ? '#c792ea' : r.color);
       ctx.globalAlpha = 1;
+      if (r.rank >= 4 && Math.random() < 0.08) this.fx.burst(cx, cy, { n: 1, color: r.color, speed: ts * 0.8, life: 0.6, size: 3 });
     }
-    text(ctx, m.ch, cx, cy + breathe, { size: r * 1.15, color: '#111418', weight: '900' });
+    drawSprite(ctx, itemSprite(it), cx, cy + bob - ts * 0.04, ts * 0.8, { pal: itemPalette(it), cacheKey: itemPalette(it) ? itemPalKey(it) : '' });
+  }
+
+  drawMonster(ctx, m, cx, cy, v) {
+    const ts = this.ts;
+    const scale = m.type === 'dragon' ? 1.6 : m.boss ? 1.3 : 1;
+    const size = ts * scale;
+    const key = `m_${m.type}`;
+    const frame = m.awake && !m.frozen ? Math.floor(this.time * 2.5 + m.uid * 0.37) % 2 : 0;
+    const y = cy - (size - ts) / 2;
+    this.shadow(ctx, cx, cy + ts * 0.38, ts * 0.3 * scale);
+    blit(ctx, baked(key, { frame }), cx, y, size, { flip: v.face < 0 });
+    if (m.frozen) blit(ctx, baked(key, { frame, silhouette: '#a8e8ff' }), cx, y, size, { flip: v.face < 0, alpha: 0.55 });
+    if (v.flash > 0) blit(ctx, baked(key, { frame, silhouette: '#ffffff' }), cx, y, size, { flip: v.face < 0, alpha: Math.min(1, v.flash * 6) });
     if (!m.awake) {
       const z = (this.time * 0.8 + m.uid * 0.3) % 1;
       ctx.globalAlpha = 1 - z;
-      text(ctx, 'z', cx + r * 0.7, cy - r - z * ts * 0.4, { size: ts * 0.3, color: '#c9d1d9' });
+      text(ctx, 'z', cx + ts * 0.3, cy - ts * 0.45 - z * ts * 0.4, { size: ts * 0.3, color: '#c9d1d9' });
       ctx.globalAlpha = 1;
     }
+    if (m.frozen) text(ctx, '❄', cx + ts * 0.34, cy - ts * 0.36, { size: ts * 0.26, color: '#bdf0ff' });
     if (m.charge || m.breath) {
-      text(ctx, '!', cx, cy - r - ts * 0.18, { size: ts * 0.5, color: '#ff5555', weight: '900' });
+      text(ctx, '!', cx, y - size * 0.5 - ts * 0.08, { size: ts * 0.5, color: '#ff5555', weight: '900' });
     }
-    if (m.hp < m.maxhp) bar(ctx, cx - ts * 0.4, cy - r - ts * 0.14, ts * 0.8, Math.max(3, ts * 0.08), m.hp / m.maxhp, m.boss ? '#ff5555' : '#e06c75');
+    if (m.hp < m.maxhp) bar(ctx, cx - ts * 0.4, y - size * 0.5 - ts * 0.02, ts * 0.8, Math.max(3, ts * 0.08), m.hp / m.maxhp, m.boss ? '#ff5555' : '#e06c75');
+  }
+
+  heroArt(g, silhouette = null, frame = 0) {
+    const p = g.p;
+    return heroCanvas(g.cls, {
+      armor: p.armor ? p.armor.base : null,
+      weapon: p.weapon ? p.weapon.base : null,
+      bow: !!p.ranged,
+      frame,
+      silhouette,
+    });
   }
 
   drawPlayer(ctx, g, cx, cy) {
-    const ts = this.ts, c = CLASSES[g.cls];
-    const r = ts * 0.38;
-    ctx.globalAlpha = 0.35;
-    circle(ctx, cx, cy + r * 0.85, r * 0.8, '#000');
+    const ts = this.ts;
+    this.shadow(ctx, cx, cy + ts * 0.38, ts * 0.3);
+    if (g.p.empowered || g.p.surge) {
+      ctx.globalAlpha = 0.35 + 0.2 * Math.sin(this.time * 8);
+      circle(ctx, cx, cy, ts * 0.55, g.p.surge ? '#64b5f6' : '#81c784');
+      ctx.globalAlpha = 1;
+    }
+    const frame = Math.floor(this.time * 2) % 2;
+    const flip = this.pv.face < 0;
+    blit(ctx, this.heroArt(g, null, frame), cx, cy, ts, { flip });
+    if (this.pv.flash > 0) blit(ctx, this.heroArt(g, '#ff3333', frame), cx, cy, ts, { flip, alpha: Math.min(1, this.pv.flash * 4) });
+  }
+
+  /** Long-press info card at the top of the screen. */
+  drawInfo(ctx, w) {
+    const inf = this.info;
+    const a = Math.min(1, inf.t * 4);
+    const bw = Math.min(460, w - 24), bh = 74, x = (w - bw) / 2, y = 84;
+    ctx.globalAlpha = a;
+    fillRound(ctx, x, y, bw, bh, 12, 'rgba(13,17,23,0.92)');
+    ctx.strokeStyle = inf.color || '#30363d';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(x + 1, y + 1, bw - 2, bh - 2);
+    if (inf.canvas) blit(ctx, inf.canvas, x + 40, y + bh / 2, 56, { flip: false });
+    const tx = inf.canvas ? x + 78 : x + 14;
+    text(ctx, inf.title, tx, y + 22, { size: 16, color: inf.color || '#e6edf3', align: 'left' });
+    text(ctx, inf.text.length > 62 ? inf.text.slice(0, 60) + '…' : inf.text, tx, y + 48, { size: 13, color: '#c9d1d9', align: 'left', weight: '500' });
     ctx.globalAlpha = 1;
-    if (g.p.empowered) {
-      ctx.globalAlpha = 0.5 + 0.3 * Math.sin(this.time * 8);
-      circle(ctx, cx, cy, r * 1.35, '#81c784');
-      ctx.globalAlpha = 1;
-    }
-    circle(ctx, cx, cy, r + 2, '#ffffff');
-    circle(ctx, cx, cy, r, c.color);
-    if (this.pv.flash > 0) {
-      ctx.globalAlpha = Math.min(1, this.pv.flash * 5);
-      circle(ctx, cx, cy, r, '#ff3333');
-      ctx.globalAlpha = 1;
-    }
-    text(ctx, '@', cx, cy + 1, { size: r * 1.2, color: '#0d1117', weight: '900' });
   }
 
   drawHud(ctx, g, w, h) {
     const p = g.p;
     const pad = 10;
     const bw = Math.min(240, w * 0.42);
-    fillRound(ctx, pad - 6, pad - 6, bw + 12, 64, 10, 'rgba(13,17,23,0.78)');
+    fillRound(ctx, pad - 6, pad - 6, bw + 12, 80, 10, 'rgba(13,17,23,0.78)');
     const low = p.hp <= p.maxhp * 0.3;
     bar(ctx, pad, pad, bw, 16, p.hp / p.maxhp, low ? '#ff5555' : '#4caf50');
     text(ctx, `HP ${p.hp}/${p.maxhp}`, pad + bw / 2, pad + 8.5, { size: 12, color: '#fff' });
-    bar(ctx, pad, pad + 20, bw, 6, p.xp / g.xpNeeded(), '#ebcb8b');
+    bar(ctx, pad, pad + 19, bw, 12, p.maxmp ? p.mp / p.maxmp : 0, '#3f7fd8');
+    text(ctx, `Mana ${p.mp}/${p.maxmp}${p.surge ? ' · free spell' : ''}`, pad + bw / 2, pad + 25.5, { size: 10, color: '#fff' });
+    bar(ctx, pad, pad + 34, bw, 5, p.xp / g.xpNeeded(), '#ebcb8b');
     const keys = p.keys ? `  🔑${p.keys}` : '';
-    text(ctx, `F${g.floor}/${MAX_FLOOR} ${g.theme().name} · Lv ${p.lvl} · ⚔${g.atk()} 🛡${g.def()} · $${p.gold}${keys}`, pad, pad + 41, { size: 13, color: '#e6edf3', align: 'left', weight: '600' });
+    const arrows = p.ranged || p.arrows ? ` · 🏹${p.arrows}` : '';
+    text(ctx, `F${g.floor}/${MAX_FLOOR} ${g.theme().name} · Lv ${p.lvl} · ⚔${g.atk()} 🛡${g.def()} · $${p.gold}${arrows}${keys}`, pad, pad + 56, { size: 13, color: '#e6edf3', align: 'left', weight: '600' });
 
     // minimap
     const s = clamp(Math.floor(Math.min((w * 0.26) / W, (h * 0.26) / H)), 2, 4);
@@ -902,16 +1348,35 @@ class DungeonView {
 
   keyDown(e) {
     if (this.panel && !this.panel.closed) {
-      if (e.key === 'i' || e.key === 'b') {
-        this.closePanel();
+      if (e.key === 'i' || e.key === 'b' || e.key === 'z' || e.key === 'Escape') {
+        if (this.g && !this.g.over && this.panelClosable) this.closePanel();
         return true;
       }
       return false;
     }
     if (!this.g || this.g.over) return false;
+    if (this.aim) {
+      if (e.key === 'Escape') {
+        this.cancelAim();
+        return true;
+      }
+      if (e.key === 'Tab') {
+        this.nextTarget();
+        return true;
+      }
+      if (e.key === 'f' || e.key === 'Enter' || e.key === ' ') {
+        this.fireAim();
+        return true;
+      }
+    }
     const d = keyDir(e.key);
     if (d) {
       this.step(d);
+      return true;
+    }
+    if (/^[1-6]$/.test(e.key)) {
+      const id = this.g.p.spells[+e.key - 1];
+      if (id) this.selectSpell(id);
       return true;
     }
     switch (e.key) {
@@ -924,8 +1389,16 @@ class DungeonView {
         this.quickPotion();
         return true;
       case 'f':
+        this.startShoot();
+        return true;
+      case 'Tab':
+        this.startShoot();
+        return true;
       case 'q':
         this.act(() => this.g.useAbility());
+        return true;
+      case 'z':
+        this.showSpells();
         return true;
       case 'i':
       case 'b':
@@ -953,23 +1426,58 @@ class DungeonView {
       dpad.append(b);
     }
     this.btnExplore = tapButton(el('span', {}, '🧭 Explore'), () => this.startExplore(), 'blue');
-    this.btnWait = tapButton('⏳ Wait', () => this.act(() => this.g.wait()));
+    this.btnWait = tapButton('⏳ Wait', () => {
+      this.aim = null;
+      this.act(() => this.g.wait());
+    });
     this.btnPotion = tapButton('🧪', () => this.quickPotion(), 'bad');
-    this.btnAbility = tapButton('✦', () => this.act(() => this.g.useAbility()), 'warn');
+    this.btnAbility = tapButton('✦', () => {
+      this.aim = null;
+      this.act(() => this.g.useAbility());
+    }, 'warn');
+    this.btnShoot = tapButton('🏹', () => this.startShoot());
+    this.btnSpells = tapButton('✨', () => this.showSpells(), 'magic');
     this.btnBag = tapButton('🎒 Bag', () => this.showBag());
-    c.append(dpad, el('div', { class: 'group' }, this.btnExplore, this.btnWait), el('div', { class: 'group' }, this.btnPotion, this.btnAbility, this.btnBag));
+    this.mainGroups = [
+      dpad,
+      el('div', { class: 'group' }, this.btnExplore, this.btnWait),
+      el('div', { class: 'group' }, this.btnPotion, this.btnAbility, this.btnShoot, this.btnSpells, this.btnBag),
+    ];
+    // aim bar: shown instead of the normal controls while aiming
+    this.aimText = el('span', { class: 'aim-text' }, '');
+    this.btnNext = tapButton('⟳ Next', () => this.nextTarget());
+    this.btnFire = tapButton('🎯 Fire', () => this.fireAim(), 'good');
+    this.btnCancel = tapButton('✕ Cancel', () => this.cancelAim());
+    this.aimGroup = el('div', { class: 'group aim-bar' }, this.aimText, this.btnNext, this.btnFire, this.btnCancel);
+    this.aimGroup.style.display = 'none';
+    c.append(...this.mainGroups, this.aimGroup);
   }
 
   refreshControls() {
     const g = this.g;
+    const aiming = !!(this.aim && g && !g.over);
+    for (const grp of this.mainGroups) grp.style.display = aiming ? 'none' : '';
+    this.aimGroup.style.display = aiming ? '' : 'none';
     if (!g) return;
-    const pots = g.p.bag.filter((it) => it.kind === 'potion').length;
+    if (aiming) {
+      this.aimText.textContent = this.aimLabel();
+      this.btnNext.style.display = this.aim.targets && this.aim.targets.length > 1 ? '' : 'none';
+      this.btnFire.disabled = this.aim.mode === 'tile' ? !this.aim.tile : !this.aim.sel;
+      return;
+    }
+    const p = g.p;
+    const pots = p.bag.filter((it) => it.kind === 'potion').length;
     this.btnPotion.textContent = `🧪 ${pots}`;
     this.btnPotion.disabled = pots === 0;
     const a = g.ability();
-    this.btnAbility.replaceChildren(a.name, el('small', {}, g.p.cd > 0 ? `ready in ${g.p.cd}` : g.p.empowered ? 'primed' : 'ready'));
-    this.btnAbility.disabled = g.p.cd > 0;
-    this.btnBag.textContent = `🎒 ${g.p.bag.length}/${BAG_SIZE}`;
+    this.btnAbility.replaceChildren(a.name, el('small', {}, p.cd > 0 ? `ready in ${p.cd}` : p.empowered ? 'primed' : 'ready'));
+    this.btnAbility.disabled = p.cd > 0;
+    this.btnShoot.replaceChildren('🏹 Shoot', el('small', {}, p.ranged ? `${p.arrows} arrows` : 'no bow'));
+    this.btnShoot.disabled = !p.ranged || !p.arrows;
+    const wands = p.bag.some((it) => it.kind === 'wand');
+    this.btnSpells.replaceChildren('✨ Spells', el('small', {}, `${p.mp}/${p.maxmp} mana`));
+    this.btnSpells.disabled = !p.spells.length && !wands;
+    this.btnBag.textContent = `🎒 ${p.bag.length}/${g.bagSize()}`;
   }
 
   showPerks() {
@@ -988,22 +1496,126 @@ class DungeonView {
     this.openPanel({ title: `Level ${g.p.lvl}! Choose a perk`, body, closable: false });
   }
 
+  showSpells() {
+    if (this.busy) return;
+    const g = this.g, p = g.p;
+    const rows = [];
+    p.spells.forEach((id, k) => {
+      const sp = SPELLS[id];
+      const cost = g.spellCost(id);
+      let why = '';
+      if (p.mp < cost) why = 'not enough mana';
+      else if (sp.aim === 'enemy' && !g.spellTargets(id).length) why = 'no enemy in range';
+      else if (id === 'heal' && p.hp >= p.maxhp) why = 'full health';
+      else if (id === 'nova' && !g.enemyAdjacent()) why = 'no enemy next to you';
+      rows.push(el('button', {
+        class: 'choice row',
+        disabled: !!why,
+        onclick: () => {
+          this.closePanel();
+          this.selectSpell(id);
+        },
+      }, spellIcon(id, 40), el('div', {},
+        el('b', { style: { color: sp.color } }, `${sp.name}  ·  ${cost ? `${cost} mana` : 'free'}`),
+        sp.desc,
+        el('div', { class: 'sub' }, why || `Key ${k + 1}`))));
+    });
+    p.bag.forEach((it, i) => {
+      if (it.kind !== 'wand') return;
+      const ok = it.charges > 0 && g.spellTargets(it.spell).length;
+      rows.push(el('button', {
+        class: 'choice row',
+        disabled: !ok,
+        onclick: () => {
+          this.closePanel();
+          this.selectSpell(it.spell, i);
+        },
+      }, itemIcon(it, 40), el('div', {},
+        el('b', { style: { color: rarityOf(it).color } }, itemName(it)),
+        `${SPELLS[it.spell].name} · ${it.charges}/${it.max} charges`,
+        el('div', { class: 'sub' }, it.charges ? (ok ? 'No mana needed' : 'no enemy in range') : 'empty'))));
+    });
+    if (!rows.length) rows.push(el('div', { class: 'note' }, 'You know no spells yet. Spellbooks are found in the dungeon and sold by merchants.'));
+    this.openPanel({ title: `Spells · ${p.mp}/${p.maxmp} mana`, body: el('div', { class: 'choices' }, ...rows) });
+  }
+
+  // ---------------------------------------------------------------- item cards
+  /** Stat lines of `it` compared with what is equipped in the same slot. */
+  compareLines(it) {
+    const g = this.g;
+    if (!isGear(it)) return [];
+    const worn = g.p[SLOT_OF[it.kind]];
+    const mine = itemStats(it);
+    const theirs = worn && worn !== it ? itemStats(worn) : [];
+    const lines = mine.map((s) => {
+      const o = theirs.find((t) => t.key === s.key);
+      const diff = s.value - (o ? o.value : 0);
+      return { text: s.text, diff: worn === it ? 0 : diff };
+    });
+    for (const t of theirs) {
+      if (!mine.some((s) => s.key === t.key)) lines.push({ text: `Lose ${t.text.replace(/^\+/, '')}`, diff: -1 });
+    }
+    return lines;
+  }
+
+  itemCardBody(it, extra = null) {
+    const r = rarityOf(it);
+    const kind = KIND_LABEL[it.kind] || '';
+    const sub = isGear(it) ? `${r.name} ${kind.toLowerCase()}` : kind;
+    const body = el('div', { class: 'itemcard' },
+      el('div', { class: 'itemcard-head' }, itemIcon(it, 72),
+        el('div', {}, el('div', { class: 'itemcard-name', style: { color: isGear(it) || it.kind === 'wand' ? r.color : '#e6edf3' } }, itemName(it)),
+          el('div', { class: 'sub' }, sub))));
+    if (isGear(it)) {
+      const worn = this.g.p[SLOT_OF[it.kind]];
+      const list = el('div', { class: 'statlist' });
+      for (const l of this.compareLines(it)) {
+        const arrow = l.diff > 0 ? '▲' : l.diff < 0 ? '▼' : '';
+        list.append(el('div', { class: l.diff > 0 ? 'up' : l.diff < 0 ? 'down' : '' }, `${arrow ? arrow + ' ' : ''}${l.text}`));
+      }
+      body.append(list);
+      if (it.unique) body.append(el('div', { class: 'power' }, UNIQUES[it.unique].power));
+      if (worn && worn !== it) body.append(el('div', { class: 'sub' }, `Compared with your ${itemName(worn)}`));
+      else if (!worn) body.append(el('div', { class: 'sub' }, `Your ${SLOT_LABEL[SLOT_OF[it.kind]].toLowerCase()} slot is empty`));
+    } else {
+      body.append(el('div', { class: 'desc' }, itemDesc(it)));
+    }
+    if (extra) body.append(extra);
+    return body;
+  }
+
+  showItemCard(it, buttons) {
+    this.openPanel({ title: '', body: this.itemCardBody(it), buttons, cls: 'card-panel' });
+  }
+
   showShop() {
     const g = this.g;
     if (!g.merchant) return;
     const render = () => {
       const list = el('div', { class: 'choices' },
-        el('div', { style: { textAlign: 'center', color: '#ffd54f', fontWeight: '700' } }, `Your gold: $${g.p.gold}   Bag ${g.p.bag.length}/${BAG_SIZE}`),
-        ...g.merchant.stock.map((s, i) => el('button', {
-          class: `choice ${s.item.affix ? 'rare' : ''}`,
-          disabled: s.sold || g.p.gold < s.price || g.p.bag.length >= BAG_SIZE,
-          onclick: () => {
-            g.buy(i);
-            this.drainEvents();
-            this.refreshControls();
-            render();
-          },
-        }, el('b', {}, `${itemName(s.item)}  ${s.sold ? '(sold)' : `$${s.price}`}`), itemDesc(s.item))));
+        el('div', { class: 'gold-line' }, `Your gold: $${g.p.gold}   ·   Bag ${g.p.bag.length}/${g.bagSize()}`),
+        ...g.merchant.stock.map((s, i) => {
+          const r = rarityOf(s.item);
+          return el('button', {
+            class: `choice row ${isGear(s.item) ? s.item.rarity : ''}`,
+            disabled: s.sold,
+            onclick: () => this.showItemCard(s.item, [
+              {
+                label: `Buy $${s.price}`,
+                cls: 'good',
+                onClick: () => {
+                  if (!g.buy(i)) this.host.toast(g.log[g.log.length - 1].text);
+                  this.drainEvents();
+                  this.refreshControls();
+                  setTimeout(() => this.showShop(), 0);
+                },
+              },
+              { label: '◀ Back', onClick: () => setTimeout(() => this.showShop(), 0) },
+            ]),
+          }, itemIcon(s.item), el('div', {},
+            el('b', { style: { color: isGear(s.item) ? r.color : '' } }, `${itemName(s.item)}`),
+            el('div', { class: 'sub' }, s.sold ? 'sold' : `$${s.price}${g.p.gold < s.price ? ' · not enough gold' : ''}`)));
+        }));
       body.replaceChildren(list);
     };
     const body = el('div');
@@ -1012,49 +1624,66 @@ class DungeonView {
   }
 
   showBag() {
-    if (!this.g || this.g.over) return;
+    if (!this.g || this.g.over || this.busy) return;
+    this.aim = null;
+    this.refreshControls();
     const g = this.g, p = g.p;
-    const body = el('div');
-    const render = () => {
-      const rows = [];
-      const gear = (label, it) => el('div', { class: 'choice', style: { cursor: 'default' } },
-        el('b', {}, `${label}: ${it ? itemName(it) : 'none'}`), it ? itemDesc(it) : '');
-      rows.push(gear('Weapon', p.weapon), gear('Armor', p.armor));
-      rows.push(el('div', { style: { color: '#8b949e', fontSize: '13px', margin: '2px 0 6px' } },
-        `Attack ${g.atk()} · Defense ${g.def()} · Crit ${Math.round(g.critChance() * 100)}% · Dodge ${Math.round(g.dodgeChance() * 100)}% · Regen 1 HP / ${g.regenEvery()} turns · Turn ${g.turn}`));
-      const perks = Object.entries(p.perks).map(([k, n]) => `${PERKS[k].name}${n > 1 ? ' ×' + n : ''}`).join(', ');
-      if (perks) rows.push(el('div', { style: { color: '#ebcb8b', fontSize: '13px', marginBottom: '6px' } }, `Perks: ${perks}`));
-      if (!p.bag.length) rows.push(el('div', { style: { color: '#8b949e', textAlign: 'center', padding: '8px' } }, 'Your bag is empty.'));
-      p.bag.forEach((it, i) => {
-        const gearItem = it.kind === 'weapon' || it.kind === 'armor';
-        let cmp = '';
-        if (it.kind === 'weapon') cmp = ` (${it.atk >= (p.weapon ? p.weapon.atk : 0) ? '▲' : '▼'} vs ${p.weapon ? p.weapon.atk : 0})`;
-        if (it.kind === 'armor') cmp = ` (${it.def >= (p.armor ? p.armor.def : 0) ? '▲' : '▼'} vs ${p.armor ? p.armor.def : 0})`;
-        rows.push(el('div', { class: `choice ${it.affix ? 'rare' : ''}`, style: { display: 'flex', alignItems: 'center', gap: '8px' } },
-          el('div', { style: { flex: '1' } }, el('b', {}, itemName(it)), itemDesc(it) + cmp),
-          el('button', {
-            class: 'btn good',
-            onclick: () => {
-              const took = this.act(() => g.useItem(i), { force: true });
-              if (took && !gearItem) this.closePanel();
-              else if (!g.over) render();
-            },
-          }, gearItem ? 'Equip' : 'Use'),
-          el('button', {
-            class: 'btn',
-            onclick: () => {
-              g.dropItem(i);
-              this.refreshControls();
-              render();
-            },
-          }, 'Drop')));
+    const rows = [];
+    const slots = el('div', { class: 'slots' });
+    for (const s of SLOTS) {
+      const it = p[s];
+      slots.append(el('button', {
+        class: `slot ${it ? it.rarity || '' : 'empty'}`,
+        disabled: !it,
+        onclick: () => this.showItemCard(it, [{ label: '◀ Back', onClick: () => setTimeout(() => this.showBag(), 0) }]),
+      }, it ? itemIcon(it, 40) : el('div', { class: 'slot-empty' }), el('div', { class: 'slot-label' }, it ? itemName(it) : SLOT_LABEL[s])));
+    }
+    rows.push(slots);
+    rows.push(el('div', { class: 'sub statline' },
+      `Attack ${g.atk()} · Defense ${g.def()} · Crit ${Math.round(g.critChance() * 100)}% · Dodge ${Math.round(g.dodgeChance() * 100)}% · Spell power ${g.spellPower()} · Arrows ${p.arrows} · Turn ${g.turn}`));
+    if (p.spells.length) rows.push(el('div', { class: 'sub', style: { color: '#64b5f6' } }, `Spells: ${p.spells.map((s) => SPELLS[s].name).join(', ')}`));
+    const perks = Object.entries(p.perks).map(([k, n]) => `${PERKS[k].name}${n > 1 ? ' ×' + n : ''}`).join(', ');
+    if (perks) rows.push(el('div', { class: 'sub', style: { color: '#ebcb8b' } }, `Perks: ${perks}`));
+    rows.push(el('h3', {}, `Bag ${p.bag.length}/${g.bagSize()}`));
+    if (!p.bag.length) rows.push(el('div', { class: 'note' }, 'Your bag is empty.'));
+    p.bag.forEach((it, i) => {
+      const r = rarityOf(it);
+      const better = isGear(it) && this.compareLines(it).some((l) => l.diff > 0) && !this.compareLines(it).some((l) => l.diff < 0);
+      rows.push(el('button', {
+        class: `choice row ${isGear(it) ? it.rarity : ''}`,
+        onclick: () => this.showBagItem(i),
+      }, itemIcon(it, 36), el('div', {},
+        el('b', { style: { color: isGear(it) || it.kind === 'wand' ? r.color : '' } }, itemName(it), better ? el('span', { class: 'up' }, '  ▲') : ''),
+        el('div', { class: 'sub' }, itemDesc(it)))));
+    });
+    rows.push(el('div', { style: { textAlign: 'center', marginTop: '8px' } },
+      el('button', { class: 'btn', onclick: () => this.showLog() }, '📜 Message log')));
+    this.openPanel({ title: 'Hero', body: el('div', { class: 'choices' }, ...rows) });
+  }
+
+  showBagItem(i) {
+    const g = this.g, it = g.p.bag[i];
+    if (!it) return;
+    const back = () => setTimeout(() => this.showBag(), 0);
+    const buttons = [];
+    if (isGear(it)) buttons.push({ label: 'Equip', cls: 'good', onClick: () => { this.act(() => g.useItem(i), { force: true }); back(); } });
+    else if (it.kind === 'wand') buttons.push({ label: '🎯 Aim', cls: 'good', onClick: () => setTimeout(() => this.selectSpell(it.spell, i), 0) });
+    else if (it.kind !== 'key') {
+      buttons.push({
+        label: it.kind === 'spellbook' ? 'Learn' : 'Use',
+        cls: 'good',
+        onClick: () => {
+          const ok = this.act(() => g.useItem(i), { force: true });
+          if (!ok) {
+            this.host.toast(g.log[g.log.length - 1].text);
+            back();
+          }
+        },
       });
-      rows.push(el('div', { style: { textAlign: 'center', marginTop: '8px' } },
-        el('button', { class: 'btn', onclick: () => this.showLog() }, '📜 Message log')));
-      body.replaceChildren(...rows);
-    };
-    render();
-    this.openPanel({ title: 'Bag', body });
+    }
+    buttons.push({ label: 'Drop', onClick: () => { if (!g.dropItem(i)) this.host.toast(g.log[g.log.length - 1].text); this.refreshControls(); back(); } });
+    buttons.push({ label: '◀ Back', onClick: back });
+    this.showItemCard(it, buttons);
   }
 
   showLog() {
@@ -1062,5 +1691,46 @@ class DungeonView {
     const list = el('div', { style: { maxHeight: '60vh', overflowY: 'auto', fontSize: '14px', lineHeight: '1.5' } },
       ...g.log.slice().reverse().map((l) => el('div', { style: { color: l.color } }, l.text)));
     this.openPanel({ title: 'Message log', body: list });
+  }
+
+  // ---------------------------------------------------------------- run summary
+  showSummary(g, earned) {
+    if (this.g !== g) return;
+    const m = this.meta();
+    const rows = [];
+    rows.push(el('div', { class: 'summary-top' },
+      el('div', { class: g.won ? 'win' : 'lose' }, g.won ? 'You slew the dragon and escaped!' : `Slain by ${g.deathBy} on floor ${g.floor}.`),
+      el('div', { class: 'sub' }, `${CLASSES[g.cls].name} · level ${g.p.lvl} · floor ${g.floor}/${MAX_FLOOR} · ${g.turn} turns · $${g.p.gold}`)));
+    const kills = Object.entries(g.killsBy).sort((a, b) => b[1] - a[1]);
+    if (kills.length) {
+      const grid = el('div', { class: 'kills' });
+      for (const [type, n] of kills) {
+        const def = MONSTERS[type] || BOSSES[type];
+        grid.append(el('div', { class: 'kill', title: def ? def.name : type }, spriteIcon(baked(`m_${type}`), 36), el('span', {}, `×${n}`)));
+      }
+      rows.push(el('h3', {}, `${g.p.kills} kills`), grid);
+    }
+    if (g.best) {
+      const it = g.best.item;
+      rows.push(el('h3', {}, 'Best find'), el('div', { class: 'choice row' }, itemIcon(it, 40),
+        el('div', {}, el('b', { style: { color: rarityOf(it).color } }, itemName(it)), el('div', { class: 'sub' }, itemDesc(it)))));
+    }
+    const parts = [`floors ${g.floor * 4}`, `kills ${Math.floor(g.p.kills / 4)}`];
+    if (g.bossKills) parts.push(`bosses ${g.bossKills * 20}`);
+    if (g.won) parts.push('victory 60');
+    rows.push(el('div', { class: 'souls-earned' }, el('b', {}, `+${earned} souls`), el('div', { class: 'sub' }, `${parts.join(' · ')}  →  ${m.souls} souls to spend`)));
+    this.openPanel({
+      title: g.won ? 'Victory!' : 'Run over',
+      body: el('div', { class: 'choices' }, ...rows),
+      closable: false,
+      buttons: [{
+        label: 'Continue',
+        cls: 'good',
+        onClick: () => {
+          const msg = g.won ? 'You slew the dragon and escaped!' : `Slain by ${g.deathBy} on floor ${g.floor}.`;
+          this.host.finish(`${msg} +${earned} souls`, g.score(), { won: g.won });
+        },
+      }],
+    });
   }
 }

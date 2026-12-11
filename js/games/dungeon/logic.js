@@ -3,49 +3,158 @@
 // Rendering code reads state and drains `events` for animations.
 import { Rng } from '../../core/rng.js';
 import {
-  W, H, MAX_FLOOR, FOV_RADIUS, T, THEMES, themeFor, MONSTERS, BOSSES, WEAPONS, ARMORS,
-  WEAPON_AFFIXES, ARMOR_AFFIXES, CONSUMABLES, CLASSES, ABILITIES, PERKS, PERK_IDS,
+  W, H, MAX_FLOOR, FOV_RADIUS, T, THEMES, themeFor, MONSTERS, BOSSES, WEAPONS, ARMORS, BOWS,
+  CONSUMABLES, CLASSES, ABILITIES, PERKS, PERK_IDS, SPELLS, SPELL_IDS, RARITIES, AFFIXES, STATS,
+  UNIQUES, UNIQUE_IDS, SLOTS, SLOT_OF, WAND_NAMES, SAVE_VERSION, BASE_BAG,
 } from './data.js';
 
 export const idx = (x, y) => y * W + x;
 const inBounds = (x, y) => x >= 0 && y >= 0 && x < W && y < H;
 const D4 = [[0, -1], [1, 0], [0, 1], [-1, 0]];
 const D8 = [[0, -1], [1, -1], [1, 0], [1, 1], [0, 1], [-1, 1], [-1, 0], [-1, -1]];
-export const BAG_SIZE = 8;
+export const BAG_SIZE = BASE_BAG;
 const article = (name) => `${/^[aeiou]/i.test(name) ? 'an' : 'a'} ${name}`;
+const cap = (s) => s[0].toUpperCase() + s.slice(1);
+const GEAR = new Set(['weapon', 'armor', 'bow', 'ring', 'amulet']);
+
+/** Souls earned by a finished run (pure, for tests and the run summary). */
+export function soulsFor({ floor, kills, bossKills = 0, won = false }) {
+  return floor * 4 + Math.floor(kills / 4) + 20 * bossKills + (won ? 60 : 0);
+}
 
 // ----------------------------------------------------------------- items
+export const isGear = (it) => !!it && GEAR.has(it.kind);
+export const rarityOf = (it) => RARITIES[(it && it.rarity) || 'common'];
+
 export function itemName(it) {
   if (!it) return '';
-  if (it.kind === 'weapon') return `${it.affix ? WEAPON_AFFIXES[it.affix].prefix + ' ' : ''}${it.base}`;
-  if (it.kind === 'armor') return `${it.base}${it.affix ? ' ' + ARMOR_AFFIXES[it.affix].suffix : ''}`;
+  if (it.unique) return UNIQUES[it.unique].name;
+  if (isGear(it)) {
+    const a = it.affixes || [];
+    const pre = a[0] ? AFFIXES[a[0]].prefix + ' ' : '';
+    const suf = a[1] ? ' ' + AFFIXES[a[1]].suffix : '';
+    return `${pre}${it.base}${suf}`;
+  }
   if (it.kind === 'gold') return `${it.amount} gold`;
+  if (it.kind === 'arrows') return `${it.amount} arrow${it.amount === 1 ? '' : 's'}`;
   if (it.kind === 'key') return 'Vault Key';
+  if (it.kind === 'spellbook') return `Spellbook: ${SPELLS[it.spell].name}`;
+  if (it.kind === 'wand') return WAND_NAMES[it.spell];
   return CONSUMABLES[it.kind].name;
 }
 
+/** Stat lines of a gear item: [{key, value, text}] (value is numeric, for comparisons). */
+export function itemStats(it) {
+  const out = [];
+  if (!isGear(it)) return out;
+  const add = (key, value, text) => out.push({ key, value, text: text || fmtStat(key, value) });
+  if (it.kind === 'weapon') add('atk', it.atk);
+  if (it.kind === 'armor') add('def', it.def);
+  if (it.kind === 'bow') {
+    add('dmg', (it.lo + it.hi) / 2, `Damage ${it.lo}–${it.hi}`);
+    add('range', it.range, `Range ${it.range}${it.pierce ? ', pierces' : ''}`);
+  }
+  for (const [k, v] of Object.entries(it.mods || {})) {
+    const i = out.findIndex((o) => o.key === k);
+    if (i >= 0) {
+      out[i].value += v;
+      out[i].text = fmtStat(k, out[i].value);
+    } else add(k, v);
+  }
+  return out;
+}
+
+export function fmtStat(key, v) {
+  const s = STATS[key];
+  return `${v >= 0 ? '+' : ''}${v}${s.pct ? '%' : ''} ${s.label}`;
+}
+
 export function itemDesc(it) {
-  if (it.kind === 'weapon') return `+${it.atk} attack${it.affix ? ', ' + WEAPON_AFFIXES[it.affix].desc : ''}`;
-  if (it.kind === 'armor') return `+${it.def} defense${it.affix ? ', ' + ARMOR_AFFIXES[it.affix].desc : ''}`;
+  if (isGear(it)) {
+    const parts = itemStats(it).map((s) => s.text);
+    if (it.unique) parts.push(UNIQUES[it.unique].power);
+    return parts.join(', ');
+  }
   if (it.kind === 'gold') return 'Shiny.';
+  if (it.kind === 'arrows') return 'Ammunition for bows.';
   if (it.kind === 'key') return 'Opens a locked vault door.';
+  if (it.kind === 'spellbook') return `Learn ${SPELLS[it.spell].name}: ${SPELLS[it.spell].desc}`;
+  if (it.kind === 'wand') {
+    const extra = it.unique ? ` ${UNIQUES[it.unique].power}` : '';
+    return `${it.charges}/${it.max} charges of ${SPELLS[it.spell].name}, no mana needed.${extra}`;
+  }
   return CONSUMABLES[it.kind].desc;
 }
 
-function weaponByName(name, affix = null) {
+/** Rough worth of an item: rarity first, then raw power. */
+export function itemScore(it) {
+  if (!it) return 0;
+  const r = rarityOf(it).rank * 100;
+  const mods = Object.keys(it.mods || {}).length * 8;
+  if (it.kind === 'weapon') return r + it.atk * 10 + mods;
+  if (it.kind === 'armor') return r + it.def * 10 + mods;
+  if (it.kind === 'bow') return r + (it.lo + it.hi) * 5 + it.range + mods;
+  if (it.kind === 'ring' || it.kind === 'amulet') return r + mods;
+  if (it.kind === 'wand') return 60 + r;
+  return 0;
+}
+
+export function itemPrice(it, floor) {
+  const f = floor;
+  switch (it.kind) {
+    case 'potion': return 20 + f * 3;
+    case 'mana': return 18 + f * 3;
+    case 'fireball': case 'teleport': case 'mapping': return 30 + f * 3;
+    case 'elixir': return 90 + f * 4;
+    case 'arrows': return 2 * it.amount;
+    case 'spellbook': return 70 + f * 5;
+    case 'wand': return 60 + f * 4;
+    default: {
+      const rank = rarityOf(it).rank;
+      return 25 + Math.round((itemScore(it) - rank * 100) * 0.9) + rank * 45;
+    }
+  }
+}
+
+function weaponByName(name) {
   const b = WEAPONS.find((w) => w.name === name);
-  return { kind: 'weapon', base: b.name, atk: b.atk, affix };
+  return { kind: 'weapon', base: b.name, atk: b.atk, rarity: 'common', mods: {}, affixes: [] };
+}
+
+function armorByName(name) {
+  const b = ARMORS.find((w) => w.name === name);
+  return { kind: 'armor', base: b.name, def: b.def, rarity: 'common', mods: {}, affixes: [] };
+}
+
+function bowByName(name) {
+  const b = BOWS.find((w) => w.name === name);
+  return { kind: 'bow', base: b.name, lo: b.lo, hi: b.hi, range: b.range, pierce: !!b.pierce, rarity: 'common', mods: {}, affixes: [] };
+}
+
+/** A copy of a unique item. */
+export function makeUnique(id) {
+  const u = UNIQUES[id];
+  const it = { kind: u.kind, base: u.base || u.name, rarity: 'legendary', unique: id, mods: { ...(u.mods || {}) }, affixes: [] };
+  if (u.kind === 'weapon') it.atk = u.atk;
+  if (u.kind === 'armor') it.def = u.def;
+  if (u.kind === 'bow') Object.assign(it, { lo: u.lo, hi: u.hi, range: u.range, pierce: !!u.pierce });
+  if (u.kind === 'wand') Object.assign(it, { spell: u.spell, charges: u.charges, max: u.charges });
+  return it;
 }
 
 // ------------------------------------------------------------------ game
 export class Dungeon {
-  static newRun(cls, seed) {
+  /**
+   * opts: { kit, upgrades: {vitality, pockets, fortune, wisdom, quiver, lore} }
+   */
+  static newRun(cls, seed, opts = {}) {
     const g = new Dungeon();
-    g.init(cls, seed);
+    g.init(cls, seed, opts);
     return g;
   }
 
   static load(obj) {
+    if (!obj || obj.version !== SAVE_VERSION) throw new Error('Old save format');
     const g = new Dungeon();
     Object.assign(g, obj);
     g.rng = new Rng(obj.rngS);
@@ -60,11 +169,14 @@ export class Dungeon {
     return JSON.parse(JSON.stringify({ ...rest, rngS: rng.s }));
   }
 
-  init(cls, seed = (Math.random() * 4294967296) >>> 0) {
+  init(cls, seed = (Math.random() * 4294967296) >>> 0, opts = {}) {
     const c = CLASSES[cls];
+    const up = opts.upgrades || {};
+    this.version = SAVE_VERSION;
     this.rng = new Rng(seed);
     this.seed = seed;
     this.cls = cls;
+    this.kit = opts.kit || null;
     this.floor = 1;
     this.turn = 0;
     this.over = false;
@@ -73,17 +185,43 @@ export class Dungeon {
     this.uid = 1;
     this.log = [];
     this.events = [];
+    this.uniques = [];
+    this.bossKills = 0;
+    this.killsBy = {};
+    this.best = null;
+    this.bookSeen = false;
+    const mp = c.mp + 2 * (up.wisdom || 0);
     this.p = {
-      x: 0, y: 0, hp: c.hp, maxhp: c.hp, lvl: 1, xp: 0,
+      x: 0, y: 0, hp: c.hp + 3 * (up.vitality || 0), maxhp: c.hp + 3 * (up.vitality || 0), lvl: 1, xp: 0,
       baseAtk: c.atk, baseDef: c.def, crit: c.crit, dodge: c.dodge,
       gold: 0, kills: 0, keys: 0,
+      mp, maxmp: mp, mpEvery: c.mpEvery, mpT: 0, spells: c.spells.slice(), surge: false,
       weapon: weaponByName(c.weapon),
-      armor: cls === 'warrior' ? { kind: 'armor', base: 'Leather Armor', def: 1, affix: null } : null,
+      armor: c.armor ? armorByName(c.armor) : null,
+      ranged: c.bow ? bowByName(c.bow) : null,
+      ring: null, amulet: null,
+      arrows: (c.arrows || 0) + 10 * (up.quiver || 0),
       bag: [{ kind: 'potion' }],
       cd: 0, empowered: false, perks: {},
-      potMul: 1, regenEvery: 10, goldMul: 1, killHeal: 0, cdBonus: 0,
+      potMul: 1, regenEvery: 10, goldMul: 1 + 0.1 * (up.fortune || 0), killHeal: 0, cdBonus: 0,
+      bagBonus: up.pockets || 0, spellBonus: 0, bowBonus: 0, rangeBonus: 0,
+      freeBlink: false, aegisUsed: false,
     };
-    if (cls === 'mage') this.p.bag.push({ kind: 'fireball' });
+    const p = this.p;
+    if (cls === 'mage') p.bag.push({ kind: 'mana' });
+    if (up.lore) p.bag.push({ kind: 'mapping' });
+    if (this.kit === 'explorer') p.bag.push({ kind: 'potion' }, { kind: 'potion' }, { kind: 'mapping' });
+    if (this.kit === 'archer') {
+      if (!p.ranged) p.ranged = bowByName('Shortbow');
+      p.arrows += 20;
+    }
+    if (this.kit === 'scholar') {
+      const unknown = SPELL_IDS.filter((s) => !p.spells.includes(s));
+      p.bag.push({ kind: 'spellbook', spell: this.rng.pick(unknown) });
+      p.maxmp += 4;
+      p.mp += 4;
+      this.bookSeen = true;
+    }
     this.perkChoices = null;
     this.pendingPerks = 0;
     this.buildLevel();
@@ -91,27 +229,60 @@ export class Dungeon {
   }
 
   // ---------------------------------------------------------------- stats
+  /** Sum of a stat over everything equipped. */
+  stat(name) {
+    let n = 0;
+    for (const s of SLOTS) {
+      const it = this.p[s];
+      if (it && it.mods && it.mods[name]) n += it.mods[name];
+    }
+    return n;
+  }
+
+  hasUnique(id) {
+    const p = this.p;
+    if (SLOTS.some((s) => p[s] && p[s].unique === id)) return true;
+    return UNIQUES[id].kind === 'wand' && p.bag.some((it) => it.unique === id);
+  }
+
   atk() {
-    const w = this.p.weapon;
-    return this.p.baseAtk + (w ? w.atk + (w.affix === 'flaming' ? 3 : 0) : 0);
+    return this.p.baseAtk + (this.p.weapon ? this.p.weapon.atk : 0) + this.stat('atk');
   }
 
   def() {
-    return this.p.baseDef + (this.p.armor ? this.p.armor.def : 0);
+    return this.p.baseDef + (this.p.armor ? this.p.armor.def : 0) + this.stat('def');
   }
 
   critChance() {
-    return this.p.crit + (this.p.weapon && this.p.weapon.affix === 'keen' ? 0.1 : 0);
+    return this.p.crit + this.stat('crit') / 100;
   }
 
   dodgeChance() {
-    return Math.min(0.6, this.p.dodge + (this.p.armor && this.p.armor.affix === 'shadows' ? 0.08 : 0));
+    return Math.min(0.6, this.p.dodge + this.stat('dodge') / 100);
   }
 
   regenEvery() {
-    let r = this.p.regenEvery;
-    if (this.p.armor && this.p.armor.affix === 'mending') r -= 5;
-    return Math.max(2, r);
+    return Math.max(2, this.p.regenEvery - this.stat('regen'));
+  }
+
+  manaEvery() {
+    return Math.max(1, this.p.mpEvery - this.stat('mpregen'));
+  }
+
+  goldMul() {
+    return this.p.goldMul + this.stat('gold') / 100;
+  }
+
+  spellPower() {
+    return this.stat('spell') + this.p.spellBonus + Math.floor(this.p.lvl * 0.8) + (this.cls === 'mage' ? 1 : 0);
+  }
+
+  fovRadius() {
+    return FOV_RADIUS + this.stat('light');
+  }
+
+  bagSize() {
+    return BASE_BAG + this.p.bagBonus;
   }
 
   ability() {
@@ -129,6 +300,10 @@ export class Dungeon {
 
   score() {
     return this.floor * 100 + this.p.gold + this.p.kills * 5 + (this.won ? 1000 : 0);
+  }
+
+  souls() {
+    return soulsFor({ floor: this.floor, kills: this.p.kills, bossKills: this.bossKills, won: this.won });
   }
 
   theme() {
@@ -355,7 +530,11 @@ export class Dungeon {
     rooms.forEach((rm, i) => {
       if (i === startRoom || i === shopRoom) return;
       if (i === vault) {
-        const loot = [this.randomGear('weapon', 2, 1), this.randomGear('armor', 2, 1), { kind: r.pick(['potion', 'elixir', 'fireball']) }];
+        const loot = [
+          this.makeGear(r.pick(['weapon', 'bow']), { tierBoost: 2, rarityBoost: 1 }),
+          this.makeGear(r.pick(['armor', 'ring', 'amulet']), { tierBoost: 2, rarityBoost: 1 }),
+          { kind: r.pick(['potion', 'elixir', 'fireball', 'mana']) },
+        ];
         for (const it of loot) {
           const p = freeIn(rm);
           if (p) this.items.push({ x: p[0], y: p[1], item: it });
@@ -372,6 +551,16 @@ export class Dungeon {
         if (p) this.items.push({ x: p[0], y: p[1], item: this.randomItem() });
       }
     });
+
+    // every run finds a spellbook by floor 3
+    if (this.floor >= 2 && this.floor <= 3 && !this.bookSeen && (this.floor === 3 || r.chance(0.5))) {
+      const cands = rooms.map((_, i) => i).filter((i) => i !== startRoom && i !== vault && i !== shopRoom && dist[idx(rooms[i].cx, rooms[i].cy)] >= 0);
+      const p = cands.length && freeIn(rooms[r.pick(cands)]);
+      if (p) {
+        this.items.push({ x: p[0], y: p[1], item: this.randomBook() });
+        this.bookSeen = true;
+      }
+    }
 
     // key for the vault, somewhere reachable
     if (vault >= 0) {
@@ -415,49 +604,122 @@ export class Dungeon {
   makeMonster(type, x, y) {
     const b = MONSTERS[type] || BOSSES[type];
     const over = b.boss ? 0 : Math.max(0, this.floor - b.from);
-    const hp = Math.round(b.hp * (1 + 0.15 * over));
-    const bonus = Math.floor(over / 2.5);
+    const hp = Math.round(b.hp * (1 + 0.2 * over));
+    const bonus = Math.floor(over / 2);
     return {
-      uid: this.uid++, type, name: b.name, ch: b.ch, color: b.color, hp, maxhp: hp,
+      uid: this.uid++, type, name: b.name, color: b.color, hp, maxhp: hp, frozen: 0, burn: 0, burnDmg: 0,
       lo: b.lo + bonus, hi: b.hi + bonus, xp: b.xp, ai: b.ai, range: b.range || 0,
       boss: !!b.boss, fire: !!b.fire, regen: b.regen || 0,
       x, y, awake: b.boss ? false : this.rng.chance(0.4), charge: false, breath: false, cd: b.ai === 'summoner' ? 3 : 2,
     };
   }
 
-  randomGear(kind, tierBoost = 0, affixBoost = 0) {
+  /** Rarity roll; higher floors and `boost` shift the odds toward better items. */
+  rollRarity(boost = 0, allowLegendary = true) {
+    const f = this.floor;
+    const w = [
+      Math.max(8, 64 - 5 * f) * (1 - Math.min(0.8, boost * 0.6)),
+      22 + f,
+      (5 + 1.3 * f) * (1 + boost),
+      (0.8 + 0.7 * f) * (1 + boost),
+      allowLegendary ? (0.3 + 0.2 * f) * (1 + boost) : 0,
+    ];
+    return this.rng.weighted(['common', 'magic', 'rare', 'epic', 'legendary'], w);
+  }
+
+  /** A unique the run has not found yet (optionally of one kind), or null. */
+  rollUnique(kind = null) {
+    const left = UNIQUE_IDS.filter((id) => !this.uniques.includes(id) && (!kind || UNIQUES[id].kind === kind));
+    if (!left.length) return null;
+    const id = this.rng.pick(left);
+    this.uniques.push(id);
+    return makeUnique(id);
+  }
+
+  /**
+   * Random gear of `kind` (weapon | armor | bow | ring | amulet).
+   * opts: { tierBoost, rarityBoost, rarity, noLegendary }
+   */
+  makeGear(kind, { tierBoost = 0, rarityBoost = 0, rarity = null, noLegendary = false } = {}) {
     const r = this.rng;
-    const list = kind === 'weapon' ? WEAPONS : ARMORS;
-    const maxTier = this.floor + 1 + tierBoost;
-    const options = list.filter((g) => g.tier <= maxTier && g.tier >= this.floor - 4);
-    const base = options.length ? options[Math.min(options.length - 1, Math.floor(Math.sqrt(r.next()) * options.length))] : list[0];
-    const affixes = Object.keys(kind === 'weapon' ? WEAPON_AFFIXES : ARMOR_AFFIXES);
-    const affix = r.chance(0.2 + this.floor * 0.03 + affixBoost) ? r.pick(affixes) : null;
-    return kind === 'weapon'
-      ? { kind, base: base.name, atk: base.atk, affix }
-      : { kind, base: base.name, def: base.def, affix };
+    rarity = rarity || this.rollRarity(rarityBoost, !noLegendary);
+    if (rarity === 'legendary') {
+      const u = this.rollUnique(kind) || this.rollUnique();
+      if (u) return u;
+      rarity = 'epic';
+    }
+    if ((kind === 'ring' || kind === 'amulet') && rarity === 'common') rarity = 'magic';
+    const R = RARITIES[rarity];
+    let it;
+    if (kind === 'ring' || kind === 'amulet') {
+      it = { kind, base: kind === 'ring' ? 'Ring' : 'Amulet' };
+    } else {
+      const list = kind === 'weapon' ? WEAPONS : kind === 'armor' ? ARMORS : BOWS;
+      const maxTier = this.floor + 1 + tierBoost;
+      const options = list.filter((g) => g.tier <= maxTier && g.tier >= this.floor - 4);
+      const base = options.length ? options[Math.min(options.length - 1, Math.floor(Math.sqrt(r.next()) * options.length))] : list[0];
+      if (kind === 'weapon') it = { kind, base: base.name, atk: base.atk + R.bonus };
+      else if (kind === 'armor') it = { kind, base: base.name, def: base.def + R.bonus };
+      else it = { kind, base: base.name, lo: base.lo + R.bonus, hi: base.hi + R.bonus, range: base.range, pierce: !!base.pierce };
+    }
+    it.rarity = rarity;
+    it.mods = {};
+    it.affixes = [];
+    const pool = r.shuffle(Object.keys(AFFIXES).filter((a) => AFFIXES[a].slots.includes(kind)));
+    for (const a of pool.slice(0, R.affixes)) {
+      it.affixes.push(a);
+      const st = AFFIXES[a].stat;
+      it.mods[st] = (it.mods[st] || 0) + AFFIXES[a].roll(this.floor, r);
+    }
+    return it;
+  }
+
+  /** Old name kept for callers: weapon or armor with boosts. */
+  randomGear(kind, tierBoost = 0, rarityBoost = 0) {
+    return this.makeGear(kind, { tierBoost, rarityBoost });
+  }
+
+  randomBook() {
+    const unknown = SPELL_IDS.filter((s) => !this.p.spells.includes(s));
+    this.bookSeen = true;
+    return { kind: 'spellbook', spell: this.rng.pick(unknown.length ? unknown : SPELL_IDS) };
+  }
+
+  randomWand() {
+    const spell = this.rng.pick(['lightning', 'frost', 'firebolt']);
+    const n = this.rng.int(3, 6);
+    return { kind: 'wand', spell, charges: n, max: n, rarity: 'magic' };
   }
 
   randomItem() {
     const r = this.rng;
-    const k = r.weighted(['gold', 'potion', 'scroll', 'weapon', 'armor', 'elixir'], [40, 24, 16, 8, 8, 4]);
+    const k = r.weighted(
+      ['gold', 'potion', 'mana', 'scroll', 'weapon', 'armor', 'bow', 'ring', 'amulet', 'arrows', 'spellbook', 'wand', 'elixir'],
+      [34, 20, 7, 12, 6, 6, 4, 3, 2, 8, 3, 2, 3],
+    );
     if (k === 'gold') return { kind: 'gold', amount: r.int(3, 9) + this.floor * 2 };
+    if (k === 'arrows') return { kind: 'arrows', amount: r.int(6, 12) };
     if (k === 'scroll') return { kind: r.weighted(['fireball', 'teleport', 'mapping'], [40, 30, 30]) };
-    if (k === 'weapon' || k === 'armor') return this.randomGear(k);
+    if (k === 'spellbook') return this.randomBook();
+    if (k === 'wand') return this.randomWand();
+    if (GEAR.has(k)) return this.makeGear(k);
     return { kind: k };
   }
 
   makeStock() {
-    const f = this.floor;
-    const w = this.randomGear('weapon', 1, 0.4), a = this.randomGear('armor', 1, 0.4);
-    return [
-      { item: { kind: 'potion' }, price: 20 + f * 3 },
-      { item: { kind: 'potion' }, price: 20 + f * 3 },
-      { item: { kind: this.rng.pick(['fireball', 'teleport', 'mapping']) }, price: 30 + f * 3 },
-      { item: w, price: 30 + w.atk * 16 + (w.affix ? 30 : 0) },
-      { item: a, price: 30 + a.def * 18 + (a.affix ? 30 : 0) },
-      { item: { kind: 'elixir' }, price: 90 + f * 4 },
+    const r = this.rng;
+    const items = [
+      { kind: 'potion' },
+      { kind: r.pick(['potion', 'mana']) },
+      { kind: r.pick(['fireball', 'teleport', 'mapping']) },
+      { kind: 'arrows', amount: 15 },
+      r.chance(0.6) ? this.randomBook() : this.randomWand(),
+      this.makeGear('weapon', { tierBoost: 1, rarityBoost: 0.5, noLegendary: true }),
+      this.makeGear('armor', { tierBoost: 1, rarityBoost: 0.5, noLegendary: true }),
+      this.makeGear(r.pick(['bow', 'ring', 'amulet']), { tierBoost: 1, rarityBoost: 0.5, noLegendary: true }),
+      { kind: 'elixir' },
     ];
+    return items.map((item) => ({ item, price: itemPrice(item, this.floor) }));
   }
 
   // ---------------------------------------------------------------- vision
@@ -475,7 +737,7 @@ export class Dungeon {
   }
 
   updateFov() {
-    const R = FOV_RADIUS, { x: px, y: py } = this.p;
+    const R = this.fovRadius(), { x: px, y: py } = this.p;
     const seen = new Set();
     for (let y = Math.max(0, py - R); y <= Math.min(H - 1, py + R); y++) {
       for (let x = Math.max(0, px - R); x <= Math.min(W - 1, px + R); x++) {
@@ -602,33 +864,77 @@ export class Dungeon {
       this.emit({ t: 'shadow' });
       return true;
     }
-    // firebolt
-    const vis = this.visibleMonsters();
-    if (!vis.length) {
-      this.say('No enemy in sight.');
+    if (kind === 'surge') {
+      p.mp = Math.min(p.maxmp, p.mp + Math.ceil(p.maxmp / 2));
+      p.surge = true;
+      p.cd = this.abilityCooldown();
+      this.say('Arcane power surges through you! Mana restored, next spell is free.', '#64b5f6');
+      this.emit({ t: 'surge' });
+      return true;
+    }
+    // volley
+    const targets = this.shootTargets();
+    if (!p.ranged || !p.arrows) {
+      this.say(p.ranged ? 'You are out of arrows.' : 'You need a bow for Volley.');
       return false;
     }
-    vis.sort((a2, b2) => Math.hypot(a2.x - p.x, a2.y - p.y) - Math.hypot(b2.x - p.x, b2.y - p.y));
-    const target = vis[0];
-    const dmg = 4 + Math.floor(p.lvl * 1.5) + this.rng.int(0, 3) + Math.floor(this.atk() / 2);
-    this.emit({ t: 'bolt', x0: p.x, y0: p.y, x1: target.x, y1: target.y, color: '#ff9e64' });
-    this.damageMonster(target, dmg, { verb: 'Your firebolt hits' });
+    if (!targets.length) {
+      this.say('No enemy in range.');
+      return false;
+    }
+    this.say('You loose a volley of arrows!', '#a3c255');
+    this.emit({ t: 'volley' });
+    for (const m of targets) {
+      if (!p.arrows) break;
+      if (this.monsters.includes(m)) this.fireArrow(m, 0.85);
+      if (this.over) return true;
+    }
     p.cd = this.abilityCooldown();
     this.endTurn();
     return true;
+  }
+
+  /** Put on gear from the bag (swapping out what was worn). */
+  equip(i) {
+    const p = this.p, it = p.bag[i];
+    const slot = SLOT_OF[it.kind];
+    const old = p[slot];
+    if (old) {
+      this.applyMods(old, -1);
+      p.bag.splice(i, 1, old);
+    } else p.bag.splice(i, 1);
+    p[slot] = it;
+    this.applyMods(it, 1);
+    this.noteItem(it);
+    this.say(`You equip the ${itemName(it)}.`, rarityOf(it).color);
+    this.emit({ t: 'equip' });
+  }
+
+  /** Max HP and max mana from gear are applied directly to the hero. */
+  applyMods(it, sign) {
+    const p = this.p, m = it.mods || {};
+    if (m.maxhp) {
+      p.maxhp += sign * m.maxhp;
+      p.hp = sign > 0 ? p.hp + m.maxhp : Math.max(1, Math.min(p.hp, p.maxhp));
+    }
+    if (m.maxmp) {
+      p.maxmp += sign * m.maxmp;
+      p.mp = sign > 0 ? p.mp + m.maxmp : Math.max(0, Math.min(p.mp, p.maxmp));
+    }
+  }
+
+  /** Remember the best item found this run (for the run summary). */
+  noteItem(it) {
+    const sc = itemScore(it);
+    if (sc > 0 && (!this.best || sc > this.best.score)) this.best = { item: JSON.parse(JSON.stringify(it)), score: sc };
   }
 
   useItem(i) {
     if (this.over) return false;
     const p = this.p, it = p.bag[i];
     if (!it) return false;
-    if (it.kind === 'weapon' || it.kind === 'armor') {
-      const old = p[it.kind];
-      if (old) p.bag.splice(i, 1, old);
-      else p.bag.splice(i, 1);
-      p[it.kind] = it;
-      this.say(`You equip the ${itemName(it)}.`, '#4dd0e1');
-      this.emit({ t: 'equip' });
+    if (isGear(it)) {
+      this.equip(i);
       this.endTurn();
       return true;
     }
@@ -645,6 +951,38 @@ export class Dungeon {
       this.emit({ t: 'heal', n: got });
       this.endTurn();
       return true;
+    }
+    if (it.kind === 'mana') {
+      if (p.mp >= p.maxmp) {
+        this.say('Your mana is already full.');
+        return false;
+      }
+      const got = Math.min(Math.max(5, Math.round(p.maxmp * 0.6 * p.potMul)), p.maxmp - p.mp);
+      p.mp += got;
+      p.bag.splice(i, 1);
+      this.say(`You drink a mana potion (+${got} mana).`, '#64b5f6');
+      this.emit({ t: 'mana', n: got });
+      this.endTurn();
+      return true;
+    }
+    if (it.kind === 'spellbook') {
+      p.bag.splice(i, 1);
+      const sp = SPELLS[it.spell];
+      if (p.spells.includes(it.spell)) {
+        p.maxmp += 2;
+        p.mp += 2;
+        this.say(`You already know ${sp.name}. Studying it again grants +2 max mana.`, '#64b5f6');
+      } else {
+        p.spells.push(it.spell);
+        this.say(`You learn ${sp.name}! (${sp.mp} mana)`, '#64b5f6');
+      }
+      this.emit({ t: 'learn', spell: it.spell });
+      this.endTurn();
+      return true;
+    }
+    if (it.kind === 'wand') {
+      this.say('Aim the wand at an enemy (Spells menu).');
+      return false;
     }
     if (it.kind === 'fireball') {
       const vis = this.visibleMonsters();
@@ -706,13 +1044,16 @@ export class Dungeon {
       this.say('You cannot afford that.');
       return false;
     }
-    if (this.p.bag.length >= BAG_SIZE) {
+    const arrows = s.item.kind === 'arrows';
+    if (!arrows && this.p.bag.length >= this.bagSize()) {
       this.say('Your bag is full.');
       return false;
     }
     this.p.gold -= s.price;
-    this.p.bag.push(s.item);
+    if (arrows) this.p.arrows += s.item.amount;
+    else this.p.bag.push(s.item);
     s.sold = true;
+    this.noteItem(s.item);
     this.say(`You buy the ${itemName(s.item)}.`, '#ffd54f');
     this.emit({ t: 'buy' });
     return true;
@@ -733,6 +1074,8 @@ export class Dungeon {
       case 'regeneration': p.regenEvery = Math.max(2, p.regenEvery - 3); break;
       case 'greed': p.goldMul += 0.3; break;
       case 'focus': p.cdBonus += 1; break;
+      case 'arcana': p.maxmp += 3; p.mp += 3; p.spellBonus += 1; break;
+      case 'marksman': p.bowBonus += 2; p.rangeBonus += 1; break;
       default: break;
     }
     this.say(`Perk gained: ${PERKS[id].name}.`, '#ebcb8b');
@@ -745,7 +1088,308 @@ export class Dungeon {
     let ids = PERK_IDS.slice();
     if (this.p.regenEvery <= 4) ids = ids.filter((k) => k !== 'regeneration');
     if (this.ability().cd - this.p.cdBonus <= 2) ids = ids.filter((k) => k !== 'focus');
+    if (!this.p.ranged) ids = ids.filter((k) => k !== 'marksman');
+    if (!this.p.spells.length) ids = ids.filter((k) => k !== 'arcana');
     return this.rng.shuffle(ids).slice(0, 3);
+  }
+
+  // ---------------------------------------------------------------- bows
+  bowRange() {
+    const b = this.p.ranged;
+    if (!b) return 0;
+    return b.range + this.p.rangeBonus + (this.cls === 'rogue' || this.cls === 'ranger' ? 1 : 0);
+  }
+
+  dist(a, b) {
+    return Math.hypot(a.x - b.x, a.y - b.y);
+  }
+
+  /** Can the hero shoot this monster right now? */
+  canShoot(m) {
+    const p = this.p;
+    return !!p.ranged && p.arrows > 0 && this.monsters.includes(m) && this.isVisible(m.x, m.y)
+      && this.dist(p, m) <= this.bowRange() + 0.5 && this.los(p.x, p.y, m.x, m.y);
+  }
+
+  /** Monsters in bow range, nearest first. */
+  shootTargets() {
+    if (!this.p.ranged || !this.p.arrows) return [];
+    return this.monsters.filter((m) => this.canShoot(m)).sort((a, b) => this.dist(this.p, a) - this.dist(this.p, b));
+  }
+
+  enemyAdjacent() {
+    const p = this.p;
+    return this.monsters.some((m) => Math.abs(m.x - p.x) <= 1 && Math.abs(m.y - p.y) <= 1);
+  }
+
+  hitChance(m) {
+    if (!m.awake || m.frozen) return 1;
+    const range = this.bowRange();
+    let c = 0.9 - 0.04 * Math.max(0, this.dist(this.p, m) - range / 2);
+    if (this.enemyAdjacent()) c -= 0.25;
+    if (this.cls === 'ranger') c += 0.05;
+    return Math.max(0.25, Math.min(0.97, c));
+  }
+
+  /** [lo, hi] damage of one arrow (before crits). */
+  shotDamage() {
+    const b = this.p.ranged;
+    if (!b) return [0, 0];
+    const add = this.stat('bowdmg') + this.p.bowBonus + Math.floor(this.p.lvl * 0.6);
+    const mul = this.cls === 'rogue' ? 1.25 : 1;
+    return [Math.round((b.lo + add) * mul), Math.round((b.hi + add) * mul)];
+  }
+
+  /** Shoot at monster `uid`. Takes a turn. */
+  shoot(uid) {
+    if (this.over) return false;
+    const p = this.p;
+    const m = this.monsters.find((mm) => mm.uid === uid);
+    if (!p.ranged) {
+      this.say('You have no bow.');
+      return false;
+    }
+    if (!p.arrows) {
+      this.say('You are out of arrows.');
+      return false;
+    }
+    if (!m || !this.canShoot(m)) {
+      this.say('You cannot get a clear shot.');
+      return false;
+    }
+    this.fireArrow(m, 1);
+    this.endTurn();
+    return true;
+  }
+
+  fireArrow(m, mult = 1) {
+    const p = this.p, b = p.ranged;
+    p.arrows--;
+    let hits = [m];
+    if (b.pierce) {
+      // the bolt carries on along the line and can hit one more enemy behind
+      const line = this.rayTiles(p.x, p.y, m.x, m.y, this.bowRange());
+      const past = line.slice(line.findIndex(([x, y]) => x === m.x && y === m.y) + 1);
+      for (const [x, y] of past) {
+        const o = this.monsterAt(x, y);
+        if (o) {
+          hits.push(o);
+          break;
+        }
+      }
+    }
+    const end = hits[hits.length - 1];
+    this.emit({ t: 'bolt', kind: 'arrow', x0: p.x, y0: p.y, x1: end.x, y1: end.y, color: '#e5e9f0' });
+    const [lo, hi] = this.shotDamage();
+    hits.forEach((t, k) => {
+      if (!this.monsters.includes(t)) return;
+      const chance = this.hitChance(t) * (k ? 0.8 : 1);
+      const tx = t.x, ty = t.y;
+      if (!this.rng.chance(chance)) {
+        this.say(`Your arrow misses the ${t.name}.`);
+        this.emit({ t: 'mmiss', x: tx, y: ty });
+      } else {
+        const sneak = !t.awake;
+        const crit = sneak || this.rng.chance(this.critChance() + (this.cls === 'ranger' ? 0.1 : 0));
+        const dmg = Math.max(1, Math.round(this.rng.int(lo, hi) * mult * (crit ? 2 : 1)));
+        this.damageMonster(t, dmg, { crit, sneak, verb: 'Your arrow hits' });
+        if (this.monsters.includes(t) && this.stat('fire') && this.rng.chance(this.stat('fire') / 100)) this.ignite(t, 3);
+      }
+      if (k === 0) this.recoverArrow(tx, ty);
+    });
+  }
+
+  /** Arrows have a chance to survive and land where they hit. */
+  recoverArrow(x, y) {
+    const always = this.hasUnique('whisperwind');
+    if (!always && !this.rng.chance(0.5)) return;
+    const t = this.tile(x, y);
+    if (t !== T.FLOOR && t !== T.OPEN) return;
+    const o = this.itemAt(x, y);
+    if (o && o.item.kind === 'arrows') o.item.amount++;
+    else if (!o && !this.isMerchant(x, y)) this.items.push({ x, y, item: { kind: 'arrows', amount: 1 } });
+  }
+
+  /** Tiles along a line from (x0,y0) through (x1,y1), up to `len` away, stopping at walls. */
+  rayTiles(x0, y0, x1, y1, len) {
+    const dx = x1 - x0, dy = y1 - y0;
+    const n = Math.max(Math.abs(dx), Math.abs(dy)) || 1;
+    const k = Math.ceil(len / Math.hypot(dx, dy) * n) || 1;
+    const ex = x0 + Math.round((dx / n) * k), ey = y0 + Math.round((dy / n) * k);
+    const out = [];
+    const adx = Math.abs(ex - x0), ady = Math.abs(ey - y0);
+    const sx = x0 < ex ? 1 : -1, sy = y0 < ey ? 1 : -1;
+    let err = adx - ady, x = x0, y = y0;
+    while (x !== ex || y !== ey) {
+      const e2 = 2 * err;
+      if (e2 > -ady) { err -= ady; x += sx; }
+      if (e2 < adx) { err += adx; y += sy; }
+      if (Math.hypot(x - x0, y - y0) > len + 0.5 || this.blocksSight(x, y)) break;
+      out.push([x, y]);
+    }
+    return out;
+  }
+
+  // ---------------------------------------------------------------- spells
+  spellCost(id) {
+    const p = this.p;
+    if (p.surge) return 0;
+    if (id === 'blink' && p.freeBlink) return 0;
+    return SPELLS[id].mp;
+  }
+
+  /** Enemies a targeted spell can hit, nearest first. */
+  spellTargets(id) {
+    const sp = SPELLS[id], p = this.p;
+    if (sp.aim !== 'enemy') return [];
+    return this.visibleMonsters()
+      .filter((m) => this.dist(p, m) <= sp.range + 0.5 && this.los(p.x, p.y, m.x, m.y))
+      .sort((a, b) => this.dist(p, a) - this.dist(p, b));
+  }
+
+  canBlinkTo(x, y) {
+    const p = this.p;
+    const t = this.tile(x, y);
+    if (t !== T.FLOOR && t !== T.OPEN) return false;
+    if (!this.isVisible(x, y) || (x === p.x && y === p.y)) return false;
+    if (Math.hypot(x - p.x, y - p.y) > SPELLS.blink.range + 0.5) return false;
+    if (this.monsterAt(x, y) || this.isMerchant(x, y)) return false;
+    if (this.stairs && x === this.stairs.x && y === this.stairs.y) return false;
+    const tr = this.trapAt(x, y);
+    return !(tr && tr.known);
+  }
+
+  /**
+   * Cast a known spell. target: monster uid (enemy spells), {x, y} (Blink) or nothing.
+   * With `wand` (a bag index) the spell is cast from that wand for free. Takes a turn.
+   */
+  cast(id, target = null, { wand = null } = {}) {
+    if (this.over) return false;
+    const p = this.p, sp = SPELLS[id];
+    const w = wand !== null ? p.bag[wand] : null;
+    if (wand !== null && (!w || w.kind !== 'wand' || w.spell !== id || w.charges <= 0)) {
+      this.say(w && w.kind === 'wand' ? 'The wand is out of charges.' : 'No such wand.');
+      return false;
+    }
+    if (!w && !p.spells.includes(id)) return false;
+    const cost = w ? 0 : this.spellCost(id);
+    if (p.mp < cost) {
+      this.say(`Not enough mana for ${sp.name}.`);
+      return false;
+    }
+    let m = null;
+    if (sp.aim === 'enemy') {
+      m = this.spellTargets(id).find((mm) => mm.uid === target);
+      if (!m) {
+        this.say('No target in range.');
+        return false;
+      }
+    }
+    if (id === 'heal' && p.hp >= p.maxhp) {
+      this.say('You are already at full health.');
+      return false;
+    }
+    if (id === 'blink' && !(target && this.canBlinkTo(target.x, target.y))) {
+      this.say('You cannot blink there.');
+      return false;
+    }
+    if (id === 'nova' && !this.enemyAdjacent()) {
+      this.say('No enemies next to you.');
+      return false;
+    }
+    // pay
+    if (w) {
+      w.charges--;
+      if (w.charges <= 0 && !w.unique) {
+        p.bag.splice(wand, 1);
+        this.say('The wand crumbles to dust.');
+      }
+    } else if (cost > 0 && this.hasUnique('echoes') && this.rng.chance(0.25)) {
+      this.say('The Ring of Echoes hums: the spell costs nothing!', '#c792ea');
+    } else {
+      p.mp -= cost;
+      if (p.surge) p.surge = false;
+      else if (id === 'blink' && p.freeBlink) p.freeBlink = false;
+    }
+    const spw = this.spellPower();
+    const R = this.rng;
+    switch (id) {
+      case 'firebolt': {
+        this.emit({ t: 'bolt', kind: 'fire', x0: p.x, y0: p.y, x1: m.x, y1: m.y, color: sp.color });
+        this.damageMonster(m, 3 + spw + R.int(0, 3), { verb: 'Your firebolt hits' });
+        if (this.monsters.includes(m)) this.ignite(m, 3);
+        break;
+      }
+      case 'frost': {
+        const line = this.rayTiles(p.x, p.y, m.x, m.y, sp.range);
+        const end = line.length ? line[line.length - 1] : [m.x, m.y];
+        this.emit({ t: 'ray', x0: p.x, y0: p.y, x1: end[0], y1: end[1], color: sp.color });
+        for (const [x, y] of line) {
+          const o = this.monsterAt(x, y);
+          if (!o) continue;
+          this.damageMonster(o, 2 + spw + R.int(0, 2), { verb: 'The frost ray hits' });
+          if (this.monsters.includes(o)) {
+            o.frozen = Math.max(o.frozen, o.boss ? 1 : 2);
+            o.charge = false;
+            this.emit({ t: 'freeze', uid: o.uid, x: o.x, y: o.y });
+          }
+        }
+        break;
+      }
+      case 'lightning': {
+        const chain = [m];
+        while (chain.length < 3) {
+          const last = chain[chain.length - 1];
+          const next = this.visibleMonsters()
+            .filter((o) => !chain.includes(o) && this.dist(o, last) <= 3.5 && this.los(last.x, last.y, o.x, o.y))
+            .sort((a, b) => this.dist(a, last) - this.dist(b, last))[0];
+          if (!next) break;
+          chain.push(next);
+        }
+        this.emit({ t: 'zap', pts: [[p.x, p.y], ...chain.map((o) => [o.x, o.y])] });
+        const base = 4 + spw + R.int(0, 3);
+        chain.forEach((o, k) => this.damageMonster(o, Math.max(1, Math.round(base * [1, 0.75, 0.55][k])), { verb: 'Lightning strikes' }));
+        break;
+      }
+      case 'heal': {
+        const got = Math.min(Math.round(p.maxhp * 0.35), p.maxhp - p.hp);
+        p.hp += got;
+        this.say(`Healing light mends you (+${got} HP).`, '#81c784');
+        this.emit({ t: 'heal', n: got });
+        break;
+      }
+      case 'blink': {
+        const x0 = p.x, y0 = p.y;
+        p.x = target.x;
+        p.y = target.y;
+        this.emit({ t: 'blink', x0, y0, x1: p.x, y1: p.y });
+        this.say('You blink across the room.', '#c792ea');
+        this.pickup();
+        break;
+      }
+      case 'nova': {
+        const adj = this.monsters.filter((o) => Math.abs(o.x - p.x) <= 1 && Math.abs(o.y - p.y) <= 1);
+        this.emit({ t: 'nova', x: p.x, y: p.y });
+        this.say('A ring of fire bursts from you!', '#ff7043');
+        for (const o of adj) {
+          this.damageMonster(o, 5 + spw + R.int(0, 3), { verb: 'The nova burns' });
+          if (this.monsters.includes(o)) this.ignite(o, 2);
+        }
+        break;
+      }
+      default:
+        break;
+    }
+    this.endTurn();
+    return true;
+  }
+
+  /** Set a monster on fire (fire creatures are immune). */
+  ignite(m, turns) {
+    if (m.fire) return;
+    m.burn = Math.max(m.burn, turns);
+    m.burnDmg = Math.max(m.burnDmg, 2 + Math.floor(this.floor / 4));
+    this.emit({ t: 'burn', uid: m.uid });
   }
 
   // ---------------------------------------------------------------- combat
@@ -762,20 +1406,23 @@ export class Dungeon {
     dmg *= mult;
     this.emit({ t: 'attack', x: m.x, y: m.y });
     this.damageMonster(m, dmg, { crit, sneak: !m.awake });
-    if (p.weapon && p.weapon.affix === 'vampiric' && p.hp < p.maxhp) {
-      const heal = Math.max(1, Math.floor(dmg * 0.25));
+    let heal = Math.floor((dmg * this.stat('lifesteal')) / 100);
+    const fang = this.hasUnique('dragonfang');
+    if (fang) heal += 2;
+    if (heal > 0 && p.hp < p.maxhp) {
       p.hp = Math.min(p.maxhp, p.hp + heal);
       this.emit({ t: 'heal', n: heal, quiet: true });
     }
+    if (this.monsters.includes(m) && (fang || (this.stat('fire') && this.rng.chance(this.stat('fire') / 100)))) this.ignite(m, 3);
   }
 
-  damageMonster(m, dmg, { crit = false, sneak = false, verb = 'You hit' } = {}) {
+  damageMonster(m, dmg, { crit = false, sneak = false, verb = 'You hit', quiet = false } = {}) {
     m.hp -= dmg;
     m.awake = true;
     this.emit({ t: 'hit', uid: m.uid, x: m.x, y: m.y, dmg, crit });
     if (m.hp <= 0) {
       this.killMonster(m);
-    } else {
+    } else if (!quiet) {
       const pre = sneak ? 'Sneak attack! ' : crit ? 'Critical! ' : '';
       this.say(`${pre}${verb} the ${m.name} for ${dmg}.`, crit ? '#ffd54f' : '#c9d1d9');
     }
@@ -787,25 +1434,37 @@ export class Dungeon {
     if (i < 0) return;
     this.monsters.splice(i, 1);
     p.kills++;
-    this.emit({ t: 'kill', uid: m.uid, x: m.x, y: m.y, color: m.color, boss: m.boss });
+    this.killsBy[m.type] = (this.killsBy[m.type] || 0) + 1;
+    if (m.boss) this.bossKills++;
+    this.emit({ t: 'kill', uid: m.uid, type: m.type, x: m.x, y: m.y, color: m.color, boss: m.boss });
     this.say(`You slay the ${m.name}! (+${m.xp} xp)`, '#81c784');
     if (this.rng.chance(m.boss ? 1 : 0.3)) {
-      const g = Math.round((this.rng.int(2, 6) + this.floor) * (m.boss ? 8 : 1) * p.goldMul);
+      const g = Math.round((this.rng.int(2, 6) + this.floor) * (m.boss ? 8 : 1) * this.goldMul());
       p.gold += g;
       this.emit({ t: 'gold', n: g, x: m.x, y: m.y });
     }
     if (p.killHeal && p.hp < p.maxhp) {
       p.hp = Math.min(p.maxhp, p.hp + p.killHeal);
     }
+    if (this.hasUnique('bloodstone') && p.mp < p.maxmp) p.mp = Math.min(p.maxmp, p.mp + 2);
+    if (this.hasUnique('shadowstep') && !p.freeBlink) {
+      p.freeBlink = true;
+      if (p.spells.includes('blink')) this.say('Shadows gather: your next Blink is free.', '#c792ea');
+    }
     if (m.boss) {
-      const drops = [this.randomGear('weapon', 2, 1), this.randomGear('armor', 2, 1)];
+      // bosses always drop a legendary (if any are left) plus good gear
+      const u = this.rollUnique();
+      const drops = [u || this.makeGear(this.rng.pick(['weapon', 'bow']), { tierBoost: 2, rarity: 'epic' }), this.makeGear(this.rng.pick(['armor', 'ring', 'amulet']), { tierBoost: 2, rarityBoost: 1.5 })];
+      if (u) this.say(`The ${m.name} drops something legendary: ${itemName(u)}!`, '#ff9e45');
       const spots = [[m.x, m.y], ...D8.map(([dx, dy]) => [m.x + dx, m.y + dy])];
       for (const it of drops) {
         const s = spots.find(([x, y]) => this.tile(x, y) === T.FLOOR && !this.itemAt(x, y) && !(x === p.x && y === p.y));
         if (s) this.items.push({ x: s[0], y: s[1], item: it });
       }
     } else if (this.rng.chance(0.1) && !this.itemAt(m.x, m.y)) {
-      this.items.push({ x: m.x, y: m.y, item: { kind: this.rng.weighted(['potion', 'fireball', 'teleport'], [60, 20, 20]) } });
+      this.items.push({ x: m.x, y: m.y, item: { kind: this.rng.weighted(['potion', 'mana', 'fireball', 'teleport'], [50, 20, 15, 15]) } });
+    } else if (m.type === 'archer' && this.rng.chance(0.35) && !this.itemAt(m.x, m.y)) {
+      this.items.push({ x: m.x, y: m.y, item: { kind: 'arrows', amount: this.rng.int(3, 6) } });
     }
     this.gainXp(m.xp);
     if (m.type === 'dragon') {
@@ -886,6 +1545,8 @@ export class Dungeon {
     const p = this.p;
     this.floor++;
     p.hp = Math.min(p.maxhp, p.hp + Math.floor(p.maxhp / 4));
+    p.aegisUsed = false;
+    for (const it of p.bag) if (it.unique === 'storms') it.charges = it.max;
     this.buildLevel();
     const th = this.theme();
     this.say(`You descend to floor ${this.floor} (${th.name}).`, '#ebcb8b');
@@ -902,7 +1563,7 @@ export class Dungeon {
     if (!o) return;
     const it = o.item;
     if (it.kind === 'gold') {
-      const g = Math.round(it.amount * p.goldMul);
+      const g = Math.round(it.amount * this.goldMul());
       p.gold += g;
       this.items.splice(this.items.indexOf(o), 1);
       this.say(`You find ${g} gold.`, '#ffd54f');
@@ -912,10 +1573,17 @@ export class Dungeon {
       this.items.splice(this.items.indexOf(o), 1);
       this.say('You found the vault key!', '#ffd54f');
       this.emit({ t: 'pickup' });
-    } else if (p.bag.length < BAG_SIZE) {
+    } else if (it.kind === 'arrows') {
+      p.arrows += it.amount;
+      this.items.splice(this.items.indexOf(o), 1);
+      this.say(`You pick up ${itemName(it)}.`, '#c9d1d9');
+      this.emit({ t: 'pickup', quiet: true });
+    } else if (p.bag.length < this.bagSize()) {
       p.bag.push(it);
       this.items.splice(this.items.indexOf(o), 1);
-      this.say(`You pick up the ${itemName(it)}.`, '#4dd0e1');
+      this.noteItem(it);
+      const rar = isGear(it) && it.rarity !== 'common' ? `${rarityOf(it).name.toLowerCase()} ` : '';
+      this.say(`You pick up the ${rar}${itemName(it)}.`, isGear(it) ? rarityOf(it).color : '#4dd0e1');
       this.emit({ t: 'pickup' });
     } else if (!o.ignored) {
       this.say(`Your bag is full. (${itemName(it)} left on the floor)`);
@@ -930,6 +1598,10 @@ export class Dungeon {
     this.turn++;
     if (p.cd > 0) p.cd--;
     if (this.turn % this.regenEvery() === 0 && p.hp < p.maxhp) p.hp++;
+    if (p.mp < p.maxmp && ++p.mpT >= this.manaEvery()) {
+      p.mpT = 0;
+      p.mp++;
+    }
     this.updateFov();
     this.monstersAct();
     if (!this.over) this.updateFov();
@@ -945,6 +1617,15 @@ export class Dungeon {
     for (const m of this.monsters.slice()) {
       if (this.over) return;
       if (!this.monsters.includes(m)) continue;
+      if (m.burn > 0) {
+        m.burn--;
+        this.damageMonster(m, m.burnDmg, { verb: 'Flames sear', quiet: true });
+        if (!this.monsters.includes(m)) continue;
+      }
+      if (m.frozen > 0) {
+        m.frozen--;
+        continue;
+      }
       this.monsterTurn(m, dist);
     }
   }
@@ -993,6 +1674,11 @@ export class Dungeon {
       return;
     }
 
+    if (m.type === 'goblin' && this.hasUnique('crown') && md <= 6 && this.stepAway(m, dist)) {
+      if (!m.fled) this.say('The goblin bows before the crown and flees!');
+      m.fled = 1;
+      return;
+    }
     switch (m.ai) {
       case 'slow':
         if (this.turn % 2) return;
@@ -1139,6 +1825,15 @@ export class Dungeon {
     }
   }
 
+  /** Aegis of Dawn soaks the first hit on each floor. */
+  aegisBlock(m) {
+    if (this.p.aegisUsed || !this.hasUnique('aegis')) return false;
+    this.p.aegisUsed = true;
+    this.say(`The Aegis of Dawn flares and blocks the ${m.name}'s attack!`, '#ffd54f');
+    this.emit({ t: 'block' });
+    return true;
+  }
+
   monsterHit(m, mult) {
     const p = this.p;
     this.emit({ t: 'mattack', uid: m.uid });
@@ -1147,22 +1842,25 @@ export class Dungeon {
       this.emit({ t: 'miss' });
       return;
     }
+    if (this.aegisBlock(m)) return;
     const dmg = Math.max(1, Math.round(this.rng.int(m.lo, m.hi) * mult) - this.def());
     this.say(`The ${m.name} ${mult > 1 ? 'smashes' : 'hits'} you for ${dmg}.`, '#ff6b6b');
     this.hurtPlayer(dmg, m.boss ? `the ${m.name}` : article(m.name));
-    if (!this.over && p.armor && p.armor.affix === 'thorns') {
-      this.damageMonster(m, 2, { verb: 'Thorns prick' });
+    const thorns = this.stat('thorns');
+    if (!this.over && thorns > 0 && this.monsters.includes(m)) {
+      this.damageMonster(m, thorns, { verb: 'Thorns prick' });
     }
   }
 
   monsterShoot(m) {
     const p = this.p;
-    this.emit({ t: 'bolt', x0: m.x, y0: m.y, x1: p.x, y1: p.y, color: m.fire ? '#ff7043' : '#e5e9f0' });
+    this.emit({ t: 'bolt', kind: m.fire ? 'fire' : 'arrow', x0: m.x, y0: m.y, x1: p.x, y1: p.y, color: m.fire ? '#ff7043' : '#e5e9f0' });
     if (this.rng.chance(this.dodgeChance() + 0.2)) {
       this.say(`The ${m.name}'s ${m.fire ? 'fire' : 'arrow'} misses.`);
       this.emit({ t: 'miss' });
       return;
     }
+    if (this.aegisBlock(m)) return;
     const dmg = Math.max(1, this.rng.int(m.lo, m.hi) - this.def());
     this.say(`The ${m.name} ${m.fire ? 'scorches' : 'shoots'} you for ${dmg}.`, '#ff6b6b');
     this.hurtPlayer(dmg, article(m.name));
@@ -1198,10 +1896,10 @@ export class Dungeon {
       if (!this.stairs || !this.explored[idx(this.stairs.x, this.stairs.y)]) return null;
       return this.pathTo(this.stairs.x, this.stairs.y);
     }
-    const bagFull = this.p.bag.length >= BAG_SIZE;
+    const bagFull = this.p.bag.length >= this.bagSize();
     const goal = (x, y) => {
       const o = this.itemAt(x, y);
-      if (o && !o.ignored && (!bagFull || o.item.kind === 'gold' || o.item.kind === 'key')) return true;
+      if (o && !o.ignored && (!bagFull || o.item.kind === 'gold' || o.item.kind === 'key' || o.item.kind === 'arrows')) return true;
       return D4.some(([dx, dy]) => inBounds(x + dx, y + dy) && !this.explored[idx(x + dx, y + dy)]);
     };
     return this.search(goal, () => false);
