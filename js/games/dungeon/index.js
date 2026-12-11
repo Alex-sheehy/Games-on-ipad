@@ -6,7 +6,7 @@ import {
 } from './data.js';
 import { NPCS, WELL_POS } from './town.js';
 import { PETS } from './pets.js';
-import { npcMarker, STORY_INTRO } from './quests.js';
+import { npcMarker, STORY_INTRO, barkFor } from './quests.js';
 import { installTownPanels } from './townview.js';
 import { baked, blit, drawSprite, heroCanvas, itemSprite, itemPalette, itemPalKey, spriteColors } from './sprites.js';
 import { Fx, fillRound, circle, text, bar, clamp, smooth } from '../../core/draw.js';
@@ -388,7 +388,7 @@ class DungeonView {
     const [dx, dy] = path[0];
     const hp = g.p.hp, floor = g.floor;
     const nx = g.p.x + dx, ny = g.p.y + dy;
-    const attacking = !!g.monsterAt(nx, ny) || g.isMerchant(nx, ny) || !!g.npcAt(nx, ny) || g.tile(nx, ny) === T.WELL;
+    const attacking = !!g.monsterAt(nx, ny) || g.isProp(nx, ny) || !!g.npcAt(nx, ny) || g.tile(nx, ny) === T.WELL;
     this.act(() => g.move(dx, dy), { keepAuto: true });
     if (!this.auto || g.over || g.floor !== floor || g.p.hp < hp || attacking || g.tile(g.p.x, g.p.y) === T.WAYSTONE) return false;
     for (const id of this.visibleIds()) {
@@ -859,6 +859,12 @@ class DungeonView {
         case 'questdone':
           A.play('win');
           break;
+        case 'lore':
+          this.auto = null;
+          this.aim = null;
+          A.play('pickup');
+          setTimeout(() => this.showLore(e.id), 150);
+          break;
         case 'win':
           this.fx.shake(10, 0.6);
           if (e.first) setTimeout(() => this.host.toast('Vyrnax is slain! Return to Elder Maren.', 3000), 900);
@@ -1067,6 +1073,7 @@ class DungeonView {
     }
     this.coins = this.coins.filter((c) => !c.done);
     this.ambient(g, dt);
+    this.barks(g, real);
     const k = smooth(22, dt), kb = smooth(14, dt);
     const ts = this.ts;
     for (const m of g.monsters) {
@@ -1246,7 +1253,10 @@ class DungeonView {
       this.drawMonster(ctx, m, (v.x + v.bx) * ts + ts / 2, (v.y + v.by) * ts + ts / 2 - this.hop(v, m), v);
     }
     if (this.petv && g.pet && !g.pet.ko) this.drawPet(ctx, g, (this.petv.x + this.petv.bx) * ts + ts / 2, (this.petv.y + this.petv.by) * ts + ts / 2 - this.hop(this.petv, g.pet));
-    if (g.inTown) this.drawMarkers(ctx, g);
+    if (g.inTown) {
+      this.drawMarkers(ctx, g);
+      this.drawBubble(ctx, g);
+    }
     this.drawPlayer(ctx, g, (this.pv.x + this.pv.bx) * ts + ts / 2, (this.pv.y + this.pv.by) * ts + ts / 2 - this.hop(this.pv, g.p));
 
     for (const s of this.shots) {
@@ -1508,7 +1518,14 @@ class DungeonView {
 
   /** Mood particles for the floor's theme, near the hero. */
   ambient(g, dt) {
-    if (g.inTown) return;
+    if (g.inTown) {
+      // after the dragon falls Brightwater celebrates: confetti in the air
+      if (!g.won || Math.random() > dt * 8) return;
+      const ts = this.ts, x = this.cam.x + (Math.random() - 0.5) * this.host.w, y = this.cam.y - this.host.h / 2 - 10;
+      const cols = ['#ff5555', '#ffd54f', '#64b5f6', '#81c784', '#c792ea'];
+      this.fx.parts.push({ x, y, vx: (Math.random() - 0.5) * ts, vy: ts * (1 + Math.random()), life: 4, max: 4, size: 4, color: cols[Math.floor(Math.random() * cols.length)], gravity: 0, drag: 0 });
+      return;
+    }
     this.ambT = (this.ambT || 0) - dt;
     if (this.ambT > 0) return;
     const theme = themeFor(g.floor), ts = this.ts;
@@ -1555,7 +1572,15 @@ class DungeonView {
     const under = t === T.WELL ? 'path' : t === T.WATER || t === T.BRIDGE ? 'water' : 'grass';
     if (t === T.GRASS || t === T.FLOWERS || t === T.TREE) drawSprite(ctx, hsh % 5 ? 'grass' : 'grass2', cx, cy, ts);
     switch (t) {
-      case T.PATH: drawSprite(ctx, 'path', cx, cy, ts); break;
+      case T.PATH:
+        drawSprite(ctx, 'path', cx, cy, ts);
+        if (g.won && hsh % 13 === 0) {
+          drawSprite(ctx, 'lantern', cx, cy - ts * 0.3, ts * 0.8, { frame: 0 });
+          ctx.globalAlpha = 0.18 + 0.06 * Math.sin(this.time * 4 + x);
+          circle(ctx, cx, cy - ts * 0.2, ts * 0.45, '#ffd54f');
+          ctx.globalAlpha = 1;
+        }
+        break;
       case T.WATER: drawSprite(ctx, 'water', cx, cy, ts, { frame: Math.floor(this.time * 1.2 + (x + y) * 0.37) % 2 }); break;
       case T.BRIDGE: drawSprite(ctx, 'bridge', cx, cy, ts); break;
       case T.FLOWERS: drawSprite(ctx, 'flowers', cx, cy, ts, { flip: hsh % 2 === 0 }); break;
@@ -1580,6 +1605,57 @@ class DungeonView {
       // townsfolk turn to face the hero
       drawSprite(ctx, def.sprite, cx, cy, ts, { frame: def.object ? 0 : frame, flip: !def.object && g.p.x < n.x });
     }
+  }
+
+  /** Townsfolk remark on the story as you pass by. */
+  barks(g, dt) {
+    if (!g.inTown || this.busy) return;
+    if (this.bubble) {
+      this.bubble.t += dt;
+      if (this.bubble.t > this.bubble.life) this.bubble = null;
+      return;
+    }
+    this.barkT = (this.barkT || 0) - dt;
+    if (this.barkT > 0) return;
+    this.barkT = 0.4;
+    this.barked = this.barked || {};
+    for (const n of g.npcs) {
+      if (NPCS[n.id].object || Math.abs(n.x - g.p.x) + Math.abs(n.y - g.p.y) > 3) continue;
+      if (this.barked[n.id] && this.time - this.barked[n.id] < 40) continue;
+      const line = barkFor(g, n.id);
+      if (!line) continue;
+      this.barked[n.id] = this.time;
+      this.bubble = { id: n.id, text: line, t: 0, life: 4 };
+      return;
+    }
+  }
+
+  drawBubble(ctx, g) {
+    const b = this.bubble;
+    if (!b) return;
+    const n = g.npcs.find((nn) => nn.id === b.id);
+    if (!n) return;
+    const ts = this.ts;
+    ctx.font = '600 14px system-ui, -apple-system, sans-serif';
+    // wrap to two lines at most
+    const words = b.text.split(' '), lines = [''];
+    for (const wd of words) {
+      const tryLine = lines[lines.length - 1] ? `${lines[lines.length - 1]} ${wd}` : wd;
+      if (ctx.measureText(tryLine).width > 240 && lines[lines.length - 1]) lines.push(wd);
+      else lines[lines.length - 1] = tryLine;
+    }
+    const bw = Math.max(...lines.map((l) => ctx.measureText(l).width)) + 20, bh = lines.length * 18 + 12;
+    const cx = n.x * ts + ts / 2, by = n.y * ts - ts * 0.45 - bh;
+    ctx.globalAlpha = Math.min(1, b.t * 5, (b.life - b.t) * 2);
+    fillRound(ctx, cx - bw / 2, by, bw, bh, 10, 'rgba(244,241,234,0.95)');
+    ctx.fillStyle = 'rgba(244,241,234,0.95)';
+    ctx.beginPath();
+    ctx.moveTo(cx - 7, by + bh);
+    ctx.lineTo(cx + 7, by + bh);
+    ctx.lineTo(cx, by + bh + 8);
+    ctx.fill();
+    lines.forEach((l, i) => text(ctx, l, cx, by + 15 + i * 18, { size: 14, color: '#1b1622', weight: '600' }));
+    ctx.globalAlpha = 1;
   }
 
   drawMarkers(ctx, g) {
@@ -1627,7 +1703,11 @@ class DungeonView {
     const bob = Math.sin(this.time * 3 + cx * 0.1) * ts * 0.04;
     this.shadow(ctx, cx, cy + ts * 0.3, ts * 0.22);
     const r = rarityOf(it);
-    if (isGear(it) ? r.rank > 0 : it.kind === 'wand' || it.kind === 'spellbook') {
+    if (it.kind === 'lore') {
+      ctx.globalAlpha = 0.22 + 0.12 * Math.sin(this.time * 3 + cx);
+      circle(ctx, cx, cy + bob, ts * 0.36, '#e8d9b0');
+      ctx.globalAlpha = 1;
+    } else if (isGear(it) ? r.rank > 0 : it.kind === 'wand' || it.kind === 'spellbook') {
       // magic items glow in their rarity colour
       ctx.globalAlpha = (0.2 + 0.06 * r.rank) + 0.15 * Math.sin(this.time * 4 + cx);
       circle(ctx, cx, cy + bob, ts * (0.36 + 0.03 * r.rank), it.kind === 'spellbook' ? '#c792ea' : r.color);

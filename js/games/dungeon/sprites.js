@@ -1098,6 +1098,7 @@ export function itemSprite(it) {
     case 'potion': case 'elixir': case 'mana': return 'potion';
     case 'fireball': case 'teleport': case 'mapping': case 'portal': return 'scroll';
     case 'quest': return QITEMS[it.q] ? QITEMS[it.q].sprite : 'gold';
+    case 'lore': return 'note';
     default: return SPRITES[it.kind] ? it.kind : 'gold';
   }
 }

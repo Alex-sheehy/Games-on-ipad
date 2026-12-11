@@ -2,6 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Dungeon, idx, bfs } from '../js/games/dungeon/logic.js';
 import { T, WAYSTONE_FLOORS, BOSSES } from '../js/games/dungeon/data.js';
+import { LORE, MAIN_IDS, QUESTS, CHAPTER_CARDS, barkFor } from '../js/games/dungeon/quests.js';
+import { NPCS, NPC_IDS } from '../js/games/dungeon/town.js';
+import { SPRITES, itemSprite } from '../js/games/dungeon/sprites.js';
 
 const near = (a, b) => Math.abs(a.x - b.x) + Math.abs(a.y - b.y);
 
@@ -253,4 +256,42 @@ test('saves from before this update still load', () => {
   back.wait();
   back.descend();
   assert.ok(back.torches.length > 0);
+});
+
+test('a lore page lies on every floor until you pick it up; they are saved', () => {
+  const g = quiet(1, 21);
+  for (let f = 1; f <= 10; f++) {
+    const o = g.items.find((it) => it.item.kind === 'lore');
+    assert.ok(o, `page on floor ${f}`);
+    assert.equal(o.item.id, f);
+    assert.ok(LORE[f].title && LORE[f].text.length > 40);
+    // walk onto it
+    g.p.x = o.x;
+    g.p.y = o.y;
+    g.pickup();
+    assert.ok(g.lore.includes(f));
+    assert.ok(g.drainEvents().some((e) => e.t === 'lore' && e.id === f));
+    if (f < 10) {
+      g.descend();
+      g.drainEvents();
+    }
+  }
+  // a floor you have read has no page any more
+  g.floor = 2;
+  g.buildLevel();
+  assert.ok(!g.items.some((it) => it.item.kind === 'lore'));
+  const back = Dungeon.load(JSON.parse(JSON.stringify(g.serialize())));
+  assert.equal(back.lore.length, 10);
+  assert.ok(SPRITES[itemSprite({ kind: 'lore', id: 1 })]);
+});
+
+test('townsfolk say new things as the story moves on; every chapter has a card', () => {
+  const g = Dungeon.newHero('warrior', 5);
+  const early = NPC_IDS.filter((id) => !NPCS[id].object).map((id) => barkFor(g, id));
+  assert.ok(early.every(Boolean), 'everyone has something to say');
+  for (const id of MAIN_IDS) g.quests[id] = { state: 'done' };
+  const late = NPC_IDS.filter((id) => !NPCS[id].object).map((id) => barkFor(g, id));
+  assert.ok(late.every(Boolean));
+  assert.ok(late.filter((l, i) => l !== early[i]).length >= 9, 'most lines change');
+  for (const id of MAIN_IDS) if (!QUESTS[id].epilogue) assert.ok(CHAPTER_CARDS[id], `card for ${id}`);
 });

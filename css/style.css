@@ -428,3 +428,13 @@ button {
 .tabs .btn { min-width: 110px; }
 .tabs .btn.sel { background: #1f6feb; border-color: #388bfd; color: #fff; }
 .warn-text { color: #ff9e64 !important; text-align: center; }
+
+/* Dungeon: chapter cards and lore pages */
+.chapter-card { text-align: center; padding: 6px 4px 2px; }
+.chapter-card .chapter-done { font-size: 13px; letter-spacing: 0.18em; text-transform: uppercase; color: #ebcb8b; }
+.chapter-card .chapter-title { font-size: 26px; font-weight: 900; color: #ffd54f; margin: 6px 0 10px; }
+.chapter-card p { margin: 0 auto 14px; max-width: 380px; line-height: 1.5; color: #e6edf3; font-style: italic; }
+.chapter-card .chapter-next { font-weight: 800; color: #c792ea; margin-bottom: 2px; }
+.lore-page { background: #e8d9b0; color: #3b2f22; border-radius: 6px; padding: 16px 18px; box-shadow: inset 0 0 30px rgba(94, 59, 31, 0.35); }
+.lore-page p { margin: 0 0 12px; line-height: 1.6; font-family: Georgia, 'Times New Roman', serif; font-size: 16px; }
+.lore-from { text-align: right; font-size: 13px; font-style: italic; color: #6b4a2a; }

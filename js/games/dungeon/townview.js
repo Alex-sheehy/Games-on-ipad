@@ -7,7 +7,7 @@ import { NPCS, SHOPS, RUMORS } from './town.js';
 import { PETS, PET_IDS, petStats, petXpNeeded } from './pets.js';
 import {
   QUESTS, STORY_EPILOGUE, questsOffered, questsOpen, questProgress, acceptQuest, turnInQuest,
-  mainQuest, questState, bountyName, acceptBounty, turnInBounty,
+  mainQuest, questState, bountyName, acceptBounty, turnInBounty, LORE, CHAPTER_CARDS, MAIN_IDS,
 } from './quests.js';
 import { baked } from './sprites.js';
 import { el } from '../../core/ui.js';
@@ -96,7 +96,41 @@ export function installTownPanels(View, { spriteIcon, itemIcon }) {
         title: q.title,
         body,
         closable: false,
-        buttons: [{ label: q.epilogue ? 'And then…' : 'Thanks!', cls: 'good', onClick: () => later(() => (q.epilogue ? this.showEpilogue() : this.showNpc(q.giver))) }],
+        buttons: [{
+          label: q.epilogue ? 'And then…' : 'Thanks!',
+          cls: 'good',
+          onClick: () => later(() => (q.epilogue ? this.showEpilogue() : q.chapter ? this.showChapterCard(qid) : this.showNpc(q.giver))),
+        }],
+      });
+    },
+
+    /** Between chapters of the main story: what just happened and what comes next. */
+    showChapterCard(qid) {
+      const q = QUESTS[qid];
+      const next = MAIN_IDS.find((id) => QUESTS[id].chapter === q.chapter + 1);
+      const body = el('div', { class: 'chapter-card' },
+        el('div', { class: 'chapter-done' }, `Chapter ${q.chapter} complete`),
+        el('div', { class: 'chapter-title' }, q.title),
+        el('p', {}, CHAPTER_CARDS[qid] || ''),
+        next ? el('div', { class: 'chapter-next' }, `Next · Chapter ${QUESTS[next].chapter}: ${QUESTS[next].title}`) : null,
+        next ? el('div', { class: 'sub' }, `Talk to ${NPCS[QUESTS[next].giver].name}.`) : null);
+      this.host.audio.play('level');
+      this.openPanel({
+        title: 'The Sunken Flame',
+        body,
+        closable: false,
+        buttons: [{ label: 'Continue', cls: 'good', onClick: () => later(() => this.showNpc(next ? QUESTS[next].giver : q.giver)) }],
+      });
+    },
+
+    /** Read a page found in the dungeon. */
+    showLore(id, back = null) {
+      const L = LORE[id];
+      if (!L) return;
+      this.openPanel({
+        title: L.title,
+        body: el('div', { class: 'lore-page' }, el('p', {}, L.text), el('div', { class: 'lore-from' }, `— ${L.from} · found on floor ${id}`)),
+        buttons: [{ label: back ? 'Back' : 'Close', cls: 'good', onClick: back ? () => later(back) : undefined }],
       });
     },
 
@@ -356,6 +390,13 @@ export function installTownPanels(View, { spriteIcon, itemIcon }) {
         rows.push(el('h3', {}, 'Bounty'));
         rows.push(el('div', { class: `choice row ${b.state === 'ready' ? 'legendary' : ''}` }, spriteIcon(baked(`m_${b.type}`), 36),
           el('div', {}, el('b', {}, `Slay ${bountyName(b)}`), b.state === 'ready' ? 'Collect your pay from Captain Hale.' : `${b.got}/${b.n}`)));
+      }
+      const pages = (g.lore || []).slice().sort((a, c) => a - c);
+      rows.push(el('h3', {}, `Pages found (${pages.length}/${Object.keys(LORE).length})`));
+      if (!pages.length) rows.push(el('div', { class: 'note' }, 'Torn pages and carvings lie on every floor of the dungeon.'));
+      for (const id of pages) {
+        rows.push(el('button', { class: 'choice row', onclick: () => later(() => this.showLore(id, () => this.showJournal())) }, itemIcon({ kind: 'lore', id }, 32),
+          el('div', {}, el('b', {}, LORE[id].title), el('div', { class: 'sub' }, `Floor ${id} · ${LORE[id].from}`))));
       }
       const done = Object.keys(g.quests).filter((id) => g.quests[id].state === 'done');
       if (done.length) rows.push(el('div', { class: 'sub', style: { textAlign: 'center' } }, `Completed: ${done.map((id) => QUESTS[id].title).join(', ')}`));

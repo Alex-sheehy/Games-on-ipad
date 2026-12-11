@@ -11,7 +11,7 @@ import {
 } from './data.js';
 import { buildTown, TOWN_SPAWN, WELL_POS, NPCS, shopItems } from './town.js';
 import { PETS, petStats, placePet, petTurn, hurtPet, petGainXp, activePet } from './pets.js';
-import { QITEMS, QUESTS, questsOnFloor, questsOnKill, questsOnPickup, questState, rollBounty } from './quests.js';
+import { QITEMS, QUESTS, LORE, questsOnFloor, questsOnKill, questsOnPickup, questState, rollBounty } from './quests.js';
 
 export const idx = (x, y) => y * W + x;
 const inBounds = (x, y) => x >= 0 && y >= 0 && x < W && y < H;
@@ -45,6 +45,7 @@ export function itemName(it) {
   if (it.kind === 'spellbook') return `Spellbook: ${SPELLS[it.spell].name}`;
   if (it.kind === 'wand') return WAND_NAMES[it.spell];
   if (it.kind === 'quest') return QITEMS[it.q].name;
+  if (it.kind === 'lore') return LORE[it.id] ? LORE[it.id].title : 'A torn page';
   return CONSUMABLES[it.kind].name;
 }
 
@@ -958,6 +959,13 @@ export class Dungeon {
         this.items.push({ x: p[0], y: p[1], item: this.randomBook() });
         this.bookSeen = true;
       }
+    }
+
+    // a page of the story, once per floor until you have read it
+    if (LORE[this.floor] && !(this.lore || []).includes(this.floor)) {
+      const cands = rooms.map((_, i) => i).filter((i) => i !== startRoom && i !== vault && dist[idx(rooms[i].cx, rooms[i].cy)] >= 0);
+      const p = cands.length && freeIn(rooms[r.pick(cands)]);
+      if (p) this.items.push({ x: p[0], y: p[1], item: { kind: 'lore', id: this.floor } });
     }
 
     // key for the vault, somewhere reachable
@@ -2222,6 +2230,11 @@ export class Dungeon {
       this.items.splice(this.items.indexOf(o), 1);
       questsOnPickup(this, it);
       this.emit({ t: 'pickup' });
+    } else if (it.kind === 'lore') {
+      this.items.splice(this.items.indexOf(o), 1);
+      if (!this.lore.includes(it.id)) this.lore.push(it.id);
+      this.say(`You find a page: "${itemName(it)}". (It's in your journal.)`, '#e8d9b0');
+      this.emit({ t: 'lore', id: it.id });
     } else if (it.kind === 'arrows') {
       p.arrows += it.amount;
       this.items.splice(this.items.indexOf(o), 1);

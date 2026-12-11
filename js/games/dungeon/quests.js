@@ -16,6 +16,43 @@ export const STORY_EPILOGUE = [
   'You are the first Dawnkeeper in three hundred years. The dungeon is still down there, though, and its treasures never run out. Captain Hale has a new bounty for you whenever you are ready.',
 ];
 
+/** Pages found in the dungeon, one per floor, telling the story from below. */
+export const LORE = {
+  1: { title: "Tobin's note", from: 'Tobin, town watchman', text: 'Day one below. Rats everywhere, and something has been gnawing at the old crypt doors. The strange thing is the smell: hot stone, like a forge, this far from any fire. And there are fresh footprints going down ahead of me. Small boots.' },
+  2: { title: 'Carved in the wall', from: 'The First Watch', text: 'HERE THE DAWNKEEPERS OF THE FIRST WATCH BOUND THE SUNKEN FLAME. WE SET THE SUNSTONE UPON HIM AS A LOCK. LET NO LIVING HAND LIFT IT, AND LET NO CHILD OF BRIGHTWATER FORGET.' },
+  3: { title: "Aldric's oath", from: 'Aldric, captain of the First Watch', text: 'I, Aldric, captain of the First Watch, will guard the seal in death as I guarded it in life. If you are reading this, I have failed, or you have come to finish what we began. Either way, forgive my bones what they do to you.' },
+  4: { title: "Seren's diary", from: 'Seren, apprentice', text: 'Maren says the old books are dangerous. She keeps the best ones locked away and tells me to study my letters. I found the key under her loom tonight. The books talk about a dragon who dreams. I think I would like to hear his dreams.' },
+  5: { title: 'Goblin scrawl', from: 'A goblin (badly)', text: 'KING HAS SHINY ROCK. ROCK IS WARM. ROCK SINGS AT NITE. KING SAYS ROCK IS HIS. KING IS WRONG, ROCK IS NOBODYS. DONT TELL KING I RITE THIS.' },
+  6: { title: "Seren's diary", from: 'Seren, apprentice', text: 'The voice is clearer when I hold the shard. He does not sound cruel. He sounds lonely. Three hundred years alone in the dark, and nobody ever asked him anything. I asked. He answered.' },
+  7: { title: "A Dawnkeeper's last words", from: 'The last Dawnkeeper', text: 'We did not kill him. We could not. We only bound him, and binding does not last forever. Forgive us, children of Brightwater, for leaving this to you. Steel. It will have to be steel in the end.' },
+  8: { title: "Seren's diary", from: 'Seren, apprentice', text: 'I took the third shard tonight and the whole hill shook. Maren will wake up and find my bed empty. I am sorry, Maren. You taught me to read. You never asked what I read. I only want to see him wake.' },
+  9: { title: 'Ash hymn', from: 'The Ashen Circle', text: 'Ash to ash and flame to flame, the Sunken One will rise again. Burn the seal and break the stone, and he shall never be alone.' },
+  10: { title: 'Claw marks', from: '???', text: 'Deep gouges across the stone floor, worn smooth by centuries of the same restless claws. Among them, over and over, one word scratched in the old tongue: SKY.' },
+};
+
+/** What townsfolk say as you walk by, by how far the main story has got (chapters done). */
+export const BARKS = {
+  maren: { 0: 'Please, come and speak with me.', 1: 'Tobin was a good man. Find out what he found.', 2: 'The shard sings to me at night. Two more.', 4: 'Seren... no. It cannot be.', 5: 'Hurry. I can feel him stirring.', 6: 'Dawnkeeper. I never thought I would say that word again.' },
+  hale: { 0: 'Keep your blade sharp. The well gets busy at night.', 2: "Goblins on floor five. I'd go myself if my knee allowed.", 4: 'My guards found ash footprints by the well. Small ones.', 6: 'They want to name the new watch after you. I said no. Then I said yes.' },
+  bram: { 0: "Need steel? I've got steel.", 3: 'Goblin iron! Terrible stuff. I love it.', 6: "I'm forging you a statue. Well... a small one." },
+  lila: { 0: 'Herbs for every hurt. Mostly.', 2: 'Spiders in the caves, they say. Keep a potion handy.', 6: 'The flowers are blooming again. First time since the quake.' },
+  orsa: { 0: 'The cards whisper your name...', 3: 'The Tower card. Again. Always the Tower.', 5: 'I see fire, and a girl who only wanted to be heard.', 6: 'The cards are quiet now. I think I liked it better when they shouted.' },
+  mira: { 0: 'Buying and selling! Mostly selling.', 3: 'Business is booming. Monsters are very good for trade.', 6: 'Souvenir dragon scales! Real ones! ...Mostly real.' },
+  ivy: { 0: 'Arrows! Fresh fletched!', 4: 'Fire imps hate arrows. Everyone hates arrows, really.', 6: "I named a bow after you. It's very pointy." },
+  gus: { 0: 'Ale or rumors? Both cost the same.', 2: "Free drink for whoever brings back the Goblin King's crown!", 5: "Haven't slept since the last tremor.", 6: 'Drinks are on the house tonight! ...Just tonight.' },
+  wren: { 0: 'Have you seen my puppy? He went down the well!', 6: "You're a real Dawnkeeper! Can I hold your sword? Just for a second?" },
+  pip: { 0: "Fish haven't bitten since the quake.", 3: "River's gone warm. Never seen that in sixty years.", 6: 'Fish are back! Big ones, too.' },
+};
+
+/** Shown when a chapter of the main story is handed in: where the story goes next. */
+export const CHAPTER_CARDS = {
+  tremors: 'The Sunstone is cracked, and its shards lie scattered in the dark.',
+  crypt: 'One shard is safe. The Goblin King holds another.',
+  thieves: 'Two shards. The last is hidden, and Madame Orsa has been reading the cards.',
+  whispers: 'The traitor wears the ash. Elder Maren must hear the truth.',
+  ashen: 'All three shards are home. But the seal is broken, and Vyrnax is waking.',
+};
+
 /** Things you carry for a quest. They live in a quest pouch, not the bag. */
 export const QITEMS = {
   journal: { name: "Tobin's Journal", sprite: 'q_journal', desc: 'A watchman\'s battered notebook.' },
@@ -166,6 +203,22 @@ export const MAIN_IDS = QUEST_IDS.filter((id) => QUESTS[id].chapter);
 
 const need = (q) => (q.goal.type === 'collect' ? q.goal.n : 1);
 const onFloors = (q, f) => q.goal.floors && f >= q.goal.floors[0] && f <= q.goal.floors[1];
+
+/** How many chapters of the main story are done (0-6). */
+export function storyStage(g) {
+  return MAIN_IDS.filter((id) => questState(g, id) === 'done').length;
+}
+
+/** A passing remark from a townsperson, or null. */
+export function barkFor(g, npc) {
+  if (npc === 'wren' && questState(g, 'biscuit') === 'done' && storyStage(g) < 6) return 'Biscuit is the bravest dog in the whole world!';
+  const lines = BARKS[npc];
+  if (!lines) return null;
+  const stage = storyStage(g);
+  let best = null;
+  for (const k of Object.keys(lines)) if (+k <= stage) best = lines[k];
+  return best;
+}
 
 export const questState = (g, id) => (g.quests[id] ? g.quests[id].state : null);
 
