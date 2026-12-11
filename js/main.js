@@ -8,6 +8,7 @@ import { fitCanvas } from './core/canvas.js';
 const GAMES = [
   { id: 'dungeon', name: 'Dungeon', icon: '🗡️', color: '#e06c75', desc: 'Turn-based roguelike: 10 floors, a dragon', load: () => import('./games/dungeon/index.js') },
   { id: 'rift', name: 'Ember Rift', icon: '⚡', color: '#4dd0e1', desc: 'Real-time action roguelite: 3 acts, 3 bosses', load: () => import('./games/rift/index.js') },
+  { id: 'factory', name: 'Tiny Factory', icon: '🏭', color: '#ebcb8b', desc: 'Automation puzzle: mine, smelt, assemble, deliver', load: () => import('./games/factory/index.js') },
 ];
 
 const $ = (s) => document.querySelector(s);
