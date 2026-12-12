@@ -143,8 +143,21 @@ export const BOWS = [
 export const SAVE_VERSION = 3;
 export const BASE_BAG = 10;
 export const STASH_SIZE = 20;
-/** Share of gold lost when the hero falls in the dungeon. */
+/** Share of gold lost when the hero falls in the dungeon (on Normal; see DIFFICULTIES). */
 export const DEATH_GOLD_LOSS = 0.3;
+
+/**
+ * Difficulty, chosen with a new hero and changeable at any time.
+ * hp / dmg: monster health and damage. elite: elite chance. goldLoss: gold lost on death.
+ * reward: extra gold and XP for playing on a harder setting.
+ */
+export const DIFFICULTIES = {
+  easy: { name: 'Easy', color: '#81c784', desc: 'Weaker monsters, fewer elites, you lose little gold when you fall.', hp: 0.75, dmg: 0.7, elite: 0.5, goldLoss: 0.1, reward: 1 },
+  normal: { name: 'Normal', color: '#64b5f6', desc: 'The dungeon as it was meant to be.', hp: 1, dmg: 1, elite: 1, goldLoss: DEATH_GOLD_LOSS, reward: 1 },
+  hard: { name: 'Hard', color: '#ff9e64', desc: 'Tougher, harder-hitting monsters and more elites. +15% gold and XP.', hp: 1.25, dmg: 1.3, elite: 1.75, goldLoss: 0.4, reward: 1.15 },
+  nightmare: { name: 'Nightmare', color: '#ff5555', desc: 'For heroes who want to suffer. +30% gold and XP.', hp: 1.5, dmg: 1.6, elite: 2.5, goldLoss: 0.5, reward: 1.3 },
+};
+export const DIFFICULTY_IDS = Object.keys(DIFFICULTIES);
 
 // Equipment slots on the hero; an item's kind says which slot it goes in.
 export const SLOTS = ['weapon', 'armor', 'ranged', 'ring', 'amulet'];

@@ -3,6 +3,7 @@ import { Dungeon, itemName, itemDesc, itemStats, idx, isGear, rarityOf, fmtStat 
 import {
   W, H, T, THEMES, themeFor, CLASSES, PERKS, MAX_FLOOR, FOV_RADIUS, SPELLS, SLOTS, SLOT_OF,
   UNIQUES, SAVE_VERSION, MONSTERS, BOSSES, TOWN_NAME, TRAINING, ELITES, BOSS_INFO, SHRINE_BUFFS,
+  DIFFICULTIES, DIFFICULTY_IDS,
 } from './data.js';
 import { NPCS, WELL_POS } from './town.js';
 import { PETS } from './pets.js';
@@ -156,6 +157,11 @@ class DungeonView {
         body.append(el('div', { class: 'note' }, 'Your saved run was made with an older version of the Dungeon and can’t be continued. Start a new hero!'));
       }
     }
+    // difficulty: for a new hero, and it also changes a saved one when you continue
+    if (!this.pickDiff || !DIFFICULTIES[this.pickDiff]) this.pickDiff = (hero && DIFFICULTIES[hero.difficulty]) ? hero.difficulty : 'normal';
+    body.append(this.difficultyPicker((id) => {
+      this.pickDiff = id;
+    }, this.pickDiff));
     if (hero) {
       const c = CLASSES[hero.cls];
       const where = hero.zone === 'town' ? `in ${TOWN_NAME}` : `on floor ${hero.floor}`;
@@ -163,7 +169,9 @@ class DungeonView {
         class: 'choice row legendary',
         onclick: () => {
           this.closePanel();
-          this.begin(Dungeon.load(saved));
+          const g = Dungeon.load(saved);
+          g.setDifficulty(this.pickDiff);
+          this.begin(g);
         },
       }, spriteIcon(heroCanvas(hero.cls, { weapon: hero.p.weapon && hero.p.weapon.base, armor: hero.p.armor && hero.p.armor.base, bow: !!hero.p.ranged }), 56),
       el('div', {}, el('b', {}, '▶ Continue'), `${c.name}, level ${hero.p.lvl}, ${where} · $${hero.p.gold}`)));
@@ -187,7 +195,7 @@ class DungeonView {
             const bonus = legacyBonus(this.host.store);
             this.host.store.remove(META_KEY);
             this.closePanel();
-            const g = Dungeon.newHero(id, undefined, bonus ? { gold: bonus.gold, trained: bonus.trained } : {});
+            const g = Dungeon.newHero(id, undefined, { difficulty: this.pickDiff, ...(bonus ? { gold: bonus.gold, trained: bonus.trained } : {}) });
             this.begin(g);
             this.showIntro();
           };
@@ -199,6 +207,48 @@ class DungeonView {
         el('div', { class: 'sub' }, `HP ${c.hp} · mana ${c.mp} · crit ${Math.round(c.crit * 100)}% · dodge ${Math.round(c.dodge * 100)}%`))));
     }
     this.openPanel({ title: hero ? 'Dungeon' : 'Choose your hero', body, closable: false });
+  }
+
+  /** Four buttons, one per difficulty, with a line describing the one picked. */
+  difficultyPicker(onPick, current) {
+    const desc = el('div', { class: 'sub diff-desc' }, DIFFICULTIES[current].desc);
+    const btns = DIFFICULTY_IDS.map((id) => {
+      const d = DIFFICULTIES[id];
+      const b = el('button', { class: `btn diff-btn ${id === current ? 'sel' : ''}`, style: { '--diff': d.color } }, d.name);
+      b.addEventListener('click', () => {
+        for (const o of btns) o.classList.remove('sel');
+        b.classList.add('sel');
+        desc.textContent = d.desc;
+        this.host.audio.play('click');
+        onPick(id);
+      });
+      return b;
+    });
+    return el('div', { class: 'diff-pick' }, el('div', { class: 'diff-label' }, 'Difficulty'), el('div', { class: 'diff-row' }, ...btns), desc);
+  }
+
+  /** Change difficulty in the middle of a game. */
+  showDifficulty(back = null) {
+    const g = this.g;
+    if (!g) return;
+    let pick = g.difficulty;
+    this.openPanel({
+      title: 'Difficulty',
+      body: el('div', { class: 'choices' }, this.difficultyPicker((id) => {
+        pick = id;
+      }, g.difficulty), el('div', { class: 'note' }, 'You can change this whenever you like. Monsters already on this floor change too.')),
+      buttons: [{
+        label: 'Done',
+        cls: 'good',
+        onClick: () => {
+          if (g.setDifficulty(pick)) {
+            this.host.toast(`Difficulty: ${DIFFICULTIES[pick].name}`);
+            this.save();
+          }
+          if (back) setTimeout(back, 0);
+        },
+      }],
+    });
   }
 
   confirm(title, text, onYes) {
@@ -457,7 +507,7 @@ class DungeonView {
       const trait = m.elite ? ` · ${ELITES[m.elite].desc}` : m.poison ? ' · poisonous' : m.type === 'cultist' ? ' · heals its allies' : '';
       info = {
         title: m.boss ? m.name : m.name[0].toUpperCase() + m.name.slice(1),
-        text: `HP ${Math.max(0, m.hp)}/${m.maxhp} · hits ${m.lo}-${m.hi}${trait}${status ? ' · ' + status : ''}`,
+        text: `HP ${Math.max(0, m.hp)}/${m.maxhp} · hits ${Math.round(m.lo * g.diff().dmg)}-${Math.round(m.hi * g.diff().dmg)}${trait}${status ? ' · ' + status : ''}`,
         canvas: baked(`m_${m.type}`),
         color: m.boss ? '#ff5555' : m.elite ? ELITES[m.elite].color : '#e6edf3',
       };

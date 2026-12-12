@@ -7,7 +7,7 @@ import {
   CONSUMABLES, CLASSES, ABILITIES, PERKS, PERK_IDS, SPELLS, SPELL_IDS, RARITIES, RARITY_IDS, AFFIXES, STATS,
   UNIQUES, UNIQUE_IDS, SLOTS, SLOT_OF, WAND_NAMES, SAVE_VERSION, BASE_BAG, STASH_SIZE, DEATH_GOLD_LOSS,
   WAYSTONE_FLOORS, TOWN_NAME, TRAINING, REFORGE_COST, POISON_TURNS, ELITE_FLOOR, ELITE_CHANCE, ELITES, ELITE_IDS,
-  BOSS_INFO, SHRINE_BUFFS, SHRINE_IDS,
+  BOSS_INFO, SHRINE_BUFFS, SHRINE_IDS, DIFFICULTIES,
 } from './data.js';
 import { buildTown, TOWN_SPAWN, WELL_POS, NPCS, shopItems } from './town.js';
 import { PETS, petStats, placePet, petTurn, hurtPet, petGainXp, activePet } from './pets.js';
@@ -186,6 +186,7 @@ export class Dungeon {
     g.features = g.features || [];
     g.lore = g.lore || [];
     g.flames = g.flames || [];
+    if (!DIFFICULTIES[g.difficulty]) g.difficulty = 'normal';
     g.p.poison = g.p.poison || 0;
     g.p.buff = g.p.buff || null;
     g.updateFov();
@@ -202,6 +203,7 @@ export class Dungeon {
   init(cls, seed = (Math.random() * 4294967296) >>> 0, opts = {}) {
     const c = CLASSES[cls];
     this.version = SAVE_VERSION;
+    this.difficulty = DIFFICULTIES[opts.difficulty] ? opts.difficulty : 'normal';
     this.rng = new Rng(seed);
     this.seed = seed;
     this.cls = cls;
@@ -319,7 +321,7 @@ export class Dungeon {
   returnToTown(reason = 'portal') {
     const p = this.p;
     if (reason === 'death') {
-      const lost = Math.floor(p.gold * DEATH_GOLD_LOSS);
+      const lost = Math.floor(p.gold * this.diff().goldLoss);
       p.gold -= lost;
       this.deaths++;
       this.say(`You wake up in ${TOWN_NAME}, battered but alive. You lost ${lost} gold.`, '#ff9e64');
@@ -614,7 +616,30 @@ export class Dungeon {
 
   goldMul() {
     const pet = activePet(this);
-    return this.p.goldMul + this.stat('gold') / 100 + (pet && PETS[pet.id].gold ? PETS[pet.id].gold : 0);
+    return (this.p.goldMul + this.stat('gold') / 100 + (pet && PETS[pet.id].gold ? PETS[pet.id].gold : 0)) * this.diff().reward;
+  }
+
+  /** The current difficulty settings. */
+  diff() {
+    return DIFFICULTIES[this.difficulty] || DIFFICULTIES.normal;
+  }
+
+  /** Change difficulty mid-game: monsters already on the floor are rescaled too. */
+  setDifficulty(id) {
+    if (!DIFFICULTIES[id] || id === this.difficulty) return false;
+    const k = DIFFICULTIES[id].hp / this.diff().hp;
+    for (const m of this.monsters) {
+      m.maxhp = Math.max(1, Math.round(m.maxhp * k));
+      m.hp = Math.max(1, Math.min(m.maxhp, Math.round(m.hp * k)));
+    }
+    this.difficulty = id;
+    this.say(`Difficulty is now ${DIFFICULTIES[id].name}.`, DIFFICULTIES[id].color);
+    return true;
+  }
+
+  /** A monster's damage roll, scaled by difficulty. */
+  monsterRoll(m, mult = 1) {
+    return Math.round(this.rng.int(m.lo, m.hi) * mult * this.diff().dmg);
   }
 
   spellPower() {
@@ -1020,7 +1045,7 @@ export class Dungeon {
   makeMonster(type, x, y) {
     const b = MONSTERS[type] || BOSSES[type];
     const over = b.boss ? 0 : Math.max(0, this.floor - b.from);
-    const hp = Math.round(b.hp * (1 + 0.2 * over));
+    const hp = Math.max(1, Math.round(b.hp * (1 + 0.2 * over) * this.diff().hp));
     const bonus = Math.floor(over / 2);
     return {
       uid: this.uid++, type, name: b.name, color: b.color, hp, maxhp: hp, frozen: 0, burn: 0, burnDmg: 0,
@@ -1034,7 +1059,7 @@ export class Dungeon {
   /** A monster of `type`, now and then an elite one (from floor 3). */
   spawnMonster(type, x, y) {
     const m = this.makeMonster(type, x, y);
-    if (this.floor >= ELITE_FLOOR && this.rng.chance(ELITE_CHANCE)) this.makeElite(m, this.rng.pick(ELITE_IDS));
+    if (this.floor >= ELITE_FLOOR && this.rng.chance(ELITE_CHANCE * this.diff().elite)) this.makeElite(m, this.rng.pick(ELITE_IDS));
     return m;
   }
 
@@ -2108,7 +2133,7 @@ export class Dungeon {
     } else if (m.type === 'archer' && this.rng.chance(0.35) && !this.itemAt(m.x, m.y)) {
       this.items.push({ x: m.x, y: m.y, item: { kind: 'arrows', amount: this.rng.int(3, 6) } });
     }
-    this.gainXp(m.xp);
+    this.gainXp(Math.round(m.xp * this.diff().reward));
     petGainXp(this, m.xp);
     questsOnKill(this, m);
     if (m.type === 'dragon') {
@@ -2482,7 +2507,7 @@ export class Dungeon {
       m.cd = m.phase2 ? 2 : 4;
       const inRange = Math.hypot(m.x - p.x, m.y - p.y) <= 7.5;
       if (inRange && this.los(m.x, m.y, p.x, p.y)) {
-        let dmg = Math.max(4, this.rng.int(11, 17) - Math.floor(this.def() / 2));
+        let dmg = Math.max(4, Math.round(this.rng.int(11, 17) * this.diff().dmg) - Math.floor(this.def() / 2));
         const stone = questState(this, 'flame') === 'active';
         if (stone) dmg = Math.round(dmg * 0.7);
         this.emit({ t: 'breath', x0: m.x, y0: m.y, x1: p.x, y1: p.y });
@@ -2578,7 +2603,7 @@ export class Dungeon {
       return;
     }
     if (this.aegisBlock(m)) return;
-    const dmg = Math.max(1, Math.round(this.rng.int(m.lo, m.hi) * mult) - this.def());
+    const dmg = Math.max(1, this.monsterRoll(m, mult) - this.def());
     this.say(`${cap(theName(m))} ${mult > 1 ? 'smashes' : 'hits'} you for ${dmg}.`, '#ff6b6b');
     this.hurtPlayer(dmg, m.boss ? theName(m) : article(m.name));
     if (!this.over && m.elite === 'vampiric') {
@@ -2611,7 +2636,7 @@ export class Dungeon {
       return;
     }
     if (this.aegisBlock(m)) return;
-    const dmg = Math.max(1, this.rng.int(m.lo, m.hi) - this.def());
+    const dmg = Math.max(1, this.monsterRoll(m) - this.def());
     this.say(`${cap(theName(m))} ${m.fire ? 'scorches' : 'shoots'} you for ${dmg}.`, '#ff6b6b');
     this.hurtPlayer(dmg, m.boss ? theName(m) : article(m.name));
   }
